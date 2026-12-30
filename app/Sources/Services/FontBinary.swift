@@ -1059,11 +1059,15 @@ enum PingFangTemplates {
     ]
 
     private static let loaded: Result<[FaceTemplate], FontError> = {
-        guard let url = Bundle.main.url(forResource: "Templates", withExtension: "json"),
-              let data = try? Data(contentsOf: url),
+        // 优先用嵌入代码的模板数据（TemplatesData），不依赖资源打包；
+        // Bundle 内的 Templates.json 作为备选。
+        let embedded = TemplatesData.jsonData()
+        let bundled = Bundle.main.url(forResource: "Templates", withExtension: "json")
+            .flatMap { try? Data(contentsOf: $0) }
+        guard let data = embedded ?? bundled,
               let raw = try? JSONDecoder().decode([RawTemplate].self, from: data),
               raw.count == 232 else {
-            return .failure(.message("内置模板 Templates.json 缺失或损坏，无法转换"))
+            return .failure(.message("内置模板数据缺失或损坏，无法转换"))
         }
         var out: [FaceTemplate] = []
         out.reserveCapacity(raw.count)

@@ -186,33 +186,124 @@ enum FontEngine {
                 tables["head"] = head
             }
         }
-        if sizePct != 0, var head = tables["head"] {
-            let upm = max(16, Int((Double(face.unitsPerEm) / (1 + sizePct / 100)).rounded()))
-            head.setU16BE(upm, at: 18)
-            tables["head"] = head
-        }
-        if linePct != 0 {
-            let k = 1 + linePct / 100
-            if var os2 = tables["OS/2"], os2.count >= 78 {
-                os2.setI16BE(Int((Double(os2.i16BE(at: 68)) * k).rounded()), at: 68)  // sTypoAscender
-                os2.setI16BE(Int((Double(os2.i16BE(at: 70)) * k).rounded()), at: 70)  // sTypoDescender
-                os2.setI16BE(Int((Double(os2.i16BE(at: 72)) * k).rounded()), at: 72)  // sTypoLineGap
-                os2.setU16BE(Int((Double(os2.u16BE(at: 74)) * k).rounded()), at: 74)  // usWinAscent
-                os2.setU16BE(Int((Double(os2.u16BE(at: 76)) * k).rounded()), at: 76)  // usWinDescent
-                tables["OS/2"] = os2
-            }
-            if var hhea = tables["hhea"], hhea.count >= 10 {
-                hhea.setI16BE(Int((Double(hhea.i16BE(at: 4)) * k).rounded()), at: 4)   // ascent
-                hhea.setI16BE(Int((Double(hhea.i16BE(at: 6)) * k).rounded()), at: 6)   // descent
-                hhea.setI16BE(Int((Double(hhea.i16BE(at: 8)) * k).rounded()), at: 8)   // lineGap
-                tables["hhea"] = hhea
-            }
-        }
+        // 大小/行距度量同步：改 UPM 时垂直度量与 bbox 按 UPM 比例缩放，
+        // 否则行盒相对 em 变矮、字形上下被裁（原作者只改 UPM 不动度量，
+        // 低 UPM 字体如黄白熊 256→366 时 ascent 仅剩 0.63em，裁切明显）。
+        applySizeLineMetrics(tables: &tables, oldUPM: face.unitsPerEm,
+                             sizePct: sizePct, linePct: linePct)
         if var head = tables["head"] {
             head.setU32BE(0, at: 8)   // checkSumAdjustment（TTC 内不使用）
             tables["head"] = head
         }
         return (tables.map { ($0.key, TableBlob($0.value)) }, sfVersion, convertedCFF)
+    }
+
+    // MARK: 大小/行距度量同步（防字形上下裁切）
+
+    private static func clampI16(_ v: Double) -> Int {
+        max(-32768, min(32767, Int(v.rounded())))
+    }
+    private static func clampU16(_ v: Double) -> Int {
+        max(0, min(65535, Int(v.rounded())))
+    }
+
+    /// 确保 hhea/OS2 垂直度量覆盖 head 全局 bbox（只扩不缩）。
+    /// 源字体度量本身就可能比 bbox 紧（黄白熊 descent -63 < yMin -88），
+    /// 行盒按度量算时下降部字形会被裁，转换与预览都先撑开到 bbox。
+    static func ensureMetricCoverage(head: Data, hhea: inout Data?, os2: inout Data?,
+                                     glyphYMin: Int? = nil, glyphYMax: Int? = nil) {
+        guard head.count >= 44 else { return }
+        // 覆盖目标是真实字形范围：大小调整后 head bbox 已按 UPM 缩放，
+        // 字形坐标未动，故调用方传入缩放前的 bbox，避免行盒被撑过头。
+        let yMin = glyphYMin ?? head.i16BE(at: 38)
+        let yMax = glyphYMax ?? head.i16BE(at: 42)
+        if var h = hhea, h.count >= 10 {
+            if h.i16BE(at: 4) < yMax { h.setI16BE(yMax, at: 4) }          // ascent
+            if h.i16BE(at: 6) > yMin { h.setI16BE(yMin, at: 6) }          // descent
+            hhea = h
+        }
+        if var o = os2, o.count >= 78 {
+            if o.i16BE(at: 68) < yMax { o.setI16BE(yMax, at: 68) }        // sTypoAscender
+            if o.i16BE(at: 70) > yMin { o.setI16BE(yMin, at: 70) }        // sTypoDescender
+            if o.u16BE(at: 74) < yMax { o.setU16BE(max(0, yMax), at: 74) } // usWinAscent
+            if o.u16BE(at: 76) < -yMin { o.setU16BE(max(0, -yMin), at: 76) } // usWinDescent
+            os2 = o
+        }
+    }
+
+    /// 大小调整改 UPM、行距调整改行盒度量，统一在此同步：
+    /// 1. sizePct：newUPM = oldUPM/(1+sizePct%)，垂直度量（hhea ascent/descent/
+    ///    lineGap、OS/2 typo/win、cap/x-height）与 head bbox 按 newUPM/oldUPM
+    ///    同比缩放，保持 em 相对值不变；水平度量（advance/LSB/hmtx）不动。
+    ///    bbox 缩放后仍须覆盖真实字形范围（只扩不缩），防渲染器按 bbox 裁切。
+    /// 2. linePct：行盒度量按 (1+linePct%) 缩放，但 ascent/descent/win 不得
+    ///    缩到 bbox 以内（负行距再大也不裁字，超出部分只压 lineGap）。
+    /// 3. 最后无条件 ensureMetricCoverage 兜底。
+    static func applySizeLineMetrics(tables: inout [String: Data], oldUPM: Int,
+                                     sizePct: Double, linePct: Double) {
+        var head = tables["head"]
+        var hhea = tables["hhea"]
+        var os2 = tables["OS/2"]
+        let glyphYMin = (head != nil && head!.count >= 44) ? head!.i16BE(at: 38) : nil
+        let glyphYMax = (head != nil && head!.count >= 44) ? head!.i16BE(at: 42) : nil
+
+        if sizePct != 0, var hd = head, hd.count >= 44, oldUPM > 0 {
+            let newUPM = max(16, Int((Double(oldUPM) / (1 + sizePct / 100)).rounded()))
+            let r = Double(newUPM) / Double(oldUPM)
+            hd.setU16BE(newUPM, at: 18)
+            // head bbox 同比缩放，但不缩到真实字形范围以内
+            let xMin = hd.i16BE(at: 36), yMin = hd.i16BE(at: 38)
+            let xMax = hd.i16BE(at: 40), yMax = hd.i16BE(at: 42)
+            hd.setI16BE(min(xMin, clampI16(Double(xMin) * r)), at: 36)
+            hd.setI16BE(min(yMin, clampI16(Double(yMin) * r)), at: 38)
+            hd.setI16BE(max(xMax, clampI16(Double(xMax) * r)), at: 40)
+            hd.setI16BE(max(yMax, clampI16(Double(yMax) * r)), at: 42)
+            head = hd
+            if var h = hhea, h.count >= 10 {
+                h.setI16BE(clampI16(Double(h.i16BE(at: 4)) * r), at: 4)
+                h.setI16BE(clampI16(Double(h.i16BE(at: 6)) * r), at: 6)
+                h.setI16BE(clampI16(Double(h.i16BE(at: 8)) * r), at: 8)
+                hhea = h
+            }
+            if var o = os2, o.count >= 78 {
+                o.setI16BE(clampI16(Double(o.i16BE(at: 68)) * r), at: 68)
+                o.setI16BE(clampI16(Double(o.i16BE(at: 70)) * r), at: 70)
+                o.setI16BE(clampI16(Double(o.i16BE(at: 72)) * r), at: 72)
+                o.setU16BE(clampU16(Double(o.u16BE(at: 74)) * r), at: 74)
+                o.setU16BE(clampU16(Double(o.u16BE(at: 76)) * r), at: 76)
+                if o.count >= 90 {   // sxHeight / sCapHeight（OS/2 v2+）
+                    o.setI16BE(clampI16(Double(o.i16BE(at: 86)) * r), at: 86)
+                    o.setI16BE(clampI16(Double(o.i16BE(at: 88)) * r), at: 88)
+                }
+                os2 = o
+            }
+        }
+
+        if linePct != 0 {
+            let k = 1 + linePct / 100
+            if var h = hhea, h.count >= 10 {
+                h.setI16BE(clampI16(Double(h.i16BE(at: 4)) * k), at: 4)
+                h.setI16BE(clampI16(Double(h.i16BE(at: 6)) * k), at: 6)
+                h.setI16BE(clampI16(Double(h.i16BE(at: 8)) * k), at: 8)
+                hhea = h
+            }
+            if var o = os2, o.count >= 78 {
+                o.setI16BE(clampI16(Double(o.i16BE(at: 68)) * k), at: 68)
+                o.setI16BE(clampI16(Double(o.i16BE(at: 70)) * k), at: 70)
+                o.setI16BE(clampI16(Double(o.i16BE(at: 72)) * k), at: 72)
+                o.setU16BE(clampU16(Double(o.u16BE(at: 74)) * k), at: 74)
+                o.setU16BE(clampU16(Double(o.u16BE(at: 76)) * k), at: 76)
+                os2 = o
+            }
+        }
+
+        if let hd = head {
+            ensureMetricCoverage(head: hd, hhea: &hhea, os2: &os2,
+                                 glyphYMin: glyphYMin, glyphYMax: glyphYMax)
+        }
+        if let head = head { tables["head"] = head }
+        if let hhea = hhea { tables["hhea"] = hhea }
+        if let os2 = os2 { tables["OS/2"] = os2 }
     }
 
     /// OS/2 字重补丁（convert.py _patch_os2 移植）。
@@ -447,6 +538,18 @@ enum FontEngine {
                     }
                     return (tag, data)
                 }
+            }
+        }
+        // 预览防裁切：度量撑开到覆盖 bbox（转换产物/源字体度量偏紧时，
+        // SwiftUI 按 ascent+descent 算行盒会切掉字形上下，见转换后预览截图）。
+        if let head = tables.first(where: { $0.0 == "head" })?.1 {
+            var hhea = tables.first(where: { $0.0 == "hhea" })?.1
+            var os2 = tables.first(where: { $0.0 == "OS/2" })?.1
+            ensureMetricCoverage(head: head, hhea: &hhea, os2: &os2)
+            tables = tables.map { (tag, data) in
+                if tag == "hhea", let hhea = hhea { return (tag, hhea) }
+                if tag == "OS/2", let os2 = os2 { return (tag, os2) }
+                return (tag, data)
             }
         }
         return FontBinary.assembleSFNT(sfVersion: sfVersion, tables: tables)
