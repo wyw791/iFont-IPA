@@ -279,8 +279,11 @@ struct LibraryView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(appState.isImporting ? "导入中…" : "导入字体")
                         .font(.headline).foregroundStyle(theme.text)
-                    Text("字体文件 / zip 字体包 / 整个文件夹，自动识别入库")
+                    Text(appState.isImporting && !appState.importStage.isEmpty
+                         ? appState.importStage
+                         : "字体文件 / zip 字体包 / 整个文件夹，自动识别入库")
                         .font(.caption).foregroundStyle(theme.muted)
+                        .lineLimit(1)
                 }
                 Spacer()
                 if appState.isImporting {

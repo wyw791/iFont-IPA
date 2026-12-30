@@ -100,6 +100,9 @@ final class AppState: ObservableObject {
     @Published var errorMessage: String? = nil
     @Published var importMessage: String? = nil
     @Published var isImporting: Bool = false
+    /// 导入阶段文案（拷贝中/等待 iCloud 下载/解析中），导入卡实时显示，
+    /// 避免证书版沙盒下选完文件看起来毫无反应。
+    @Published var importStage: String = ""
     /// parsed 每次更新递增，预览/转换页据此刷新（parsed 本身非 @Published）。
     @Published var parsedVersion: Int = 0
     /// 外部打开的图片（onOpenURL 分发到识字体页消费）。
@@ -134,6 +137,10 @@ final class AppState: ObservableObject {
     private var parsedFileName: String? = nil
 
     private let queue = DispatchQueue(label: "ifont.work", qos: .userInitiated)
+    /// 导入专用队列：不与解析/转换共用串行队列，选完文件立即开始拷贝，
+    /// 不会排在几十 MB 字体解析后面看起来像没反应。
+    private let importQueue = DispatchQueue(label: "ifont.import",
+                                            qos: .userInitiated)
 
     var selectedEntry: FontEntry? {
         entries.first { $0.id == selectedID }
@@ -222,58 +229,118 @@ final class AppState: ObservableObject {
     }
 
     /// 导入用户选中的字体文件 / zip / 文件夹（可多选）。
-    /// 后台解析（大字体包不冻 UI），完成后回主线程入库并选中第一个新字体。
+    ///
+    /// 证书版（沙盒）关键点：fileImporter 回调一回来就在主线程立即
+    /// startAccessingSecurityScopedResource 拿到授权，再到后台用
+    /// NSFileCoordinator 把文件/文件夹拷贝进 App 临时目录，拷完才
+    /// stopAccessing；之后解析管线只用临时副本，不再依赖授权。
+    /// 旧实现把授权开启放进与解析/转换共用的串行队列，队列忙时
+    /// 选完文件长时间毫无反应，授权也可能在等待中失效导致读取失败。
+    /// 必须在主线程调用（fileImporter / onOpenURL 回调均为之）。
     func importFiles(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
+        guard !urls.isEmpty else {
+            errorMessage = "没有选中任何文件，请重新选择字体文件或 zip 字体包"
+            return
+        }
+        // 立即开启安全域授权（回调当下、主线程），所有权移交后台拷贝。
+        let granted: [(url: URL, scoped: Bool)] = urls.map {
+            ($0, $0.startAccessingSecurityScopedResource())
+        }
         isImporting = true
         importMessage = nil
-        // 去重键带包名：同一包重复导入跳过，不同包里的同名字体各自保留、按包管理
+        importStage = "准备导入…"
         let existingKeys = Set(entries.map {
             "\($0.packageName)|\($0.originalName)|\($0.fileBytes)"
         })
-        queue.async { [weak self] in
-            guard let self = self else { return }
+        importQueue.async { [weak self] in
+            guard let self = self else {
+                granted.forEach {
+                    if $0.scoped { $0.url.stopAccessingSecurityScopedResource() }
+                }
+                return
+            }
             var newEntries: [FontEntry] = []
             var seen: [String] = []
             var seenKeys = existingKeys
             var firstParsed: ParsedFont? = nil
             var firstFileName: String? = nil
-            for url in urls {
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            let tmpRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent("ifont-import-\(UUID().uuidString)",
+                                        isDirectory: true)
+            try? FileManager.default.createDirectory(
+                at: tmpRoot, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+            for (index, item) in granted.enumerated() {
+                let url = item.url
+                let name = url.lastPathComponent
+                self.setImportStage(granted.count > 1
+                    ? "拷贝中（\(index + 1)/\(granted.count)）：\(name)"
+                    : "拷贝中：\(name)")
+                // iCloud 未下载文件：先触发下载并等待，超时明确报错。
+                if let waitError = self.waitForUbiquitousDownload(url) {
+                    seen.append(name + "(\(waitError))")
+                    if item.scoped { url.stopAccessingSecurityScopedResource() }
+                    continue
+                }
+                // NSFileCoordinator 协调拷贝到临时目录（文件夹整目录拷贝）。
+                let dest = tmpRoot.appendingPathComponent(
+                    "\(index)-\(name.isEmpty ? "import" : name)")
+                let copyError = self.coordinatedCopy(from: url, to: dest)
+                // 拷贝完成（或失败）后立即释放授权，后续只用临时副本。
+                if item.scoped { url.stopAccessingSecurityScopedResource() }
+                if let copyError = copyError {
+                    seen.append(name + "(拷贝失败：\(copyError))")
+                    continue
+                }
+                self.setImportStage("解析中：\(name)")
                 var isDir: ObjCBool = false
-                if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
+                if FileManager.default.fileExists(atPath: dest.path,
+                                                  isDirectory: &isDir),
                    isDir.boolValue {
-                    // 导入整个文件夹：递归找字体（如系统字体包解压后的目录）
+                    // 导入整个文件夹：递归找字体（如系统字体包解压后的目录）。
+                    // 先只读文件头魔数，非字体/zip 的大文件不整份读入。
                     if let en = FileManager.default.enumerator(
-                        at: url, includingPropertiesForKeys: nil) {
+                        at: dest, includingPropertiesForKeys: nil) {
                         for case let f as URL in en {
-                            if let d = try? Data(contentsOf: f) {
+                            var fIsDir: ObjCBool = false
+                            guard FileManager.default.fileExists(
+                                atPath: f.path, isDirectory: &fIsDir),
+                                !fIsDir.boolValue else { continue }
+                            guard Self.hasFontOrZipMagic(f) else {
+                                seen.append(f.lastPathComponent)
+                                continue
+                            }
+                            if let d = try? Data(contentsOf: f,
+                                                  options: [.mappedIfSafe]) {
                                 self.collectFontData(
                                     d, name: f.lastPathComponent,
-                                    package: url.lastPathComponent, depth: 0,
+                                    package: name, depth: 0,
                                     seen: &seen, seenKeys: &seenKeys,
                                     newEntries: &newEntries,
                                     firstParsed: &firstParsed,
                                     firstFileName: &firstFileName)
+                            } else {
+                                seen.append(f.lastPathComponent + "(读取失败)")
                             }
                         }
                     }
                     continue
                 }
-                guard let data = try? Data(contentsOf: url) else {
-                    seen.append(url.lastPathComponent + "(读取失败)")
+                guard let data = try? Data(contentsOf: dest,
+                                           options: [.mappedIfSafe]) else {
+                    seen.append(name + "(读取失败)")
                     continue
                 }
                 self.collectFontData(
-                    data, name: url.lastPathComponent,
-                    package: url.lastPathComponent, depth: 0,
+                    data, name: name, package: name, depth: 0,
                     seen: &seen, seenKeys: &seenKeys,
                     newEntries: &newEntries,
                     firstParsed: &firstParsed, firstFileName: &firstFileName)
             }
             DispatchQueue.main.async {
                 self.isImporting = false
+                self.importStage = ""
                 if !newEntries.isEmpty {
                     self.entries.insert(contentsOf: newEntries, at: 0)
                     self.saveIndex()
@@ -297,13 +364,91 @@ final class AppState: ObservableObject {
                             self.select(id: first.id)
                         }
                     }
-                } else if !seen.isEmpty {
-                    let list = seen.prefix(8).joined(separator: "、")
-                    self.importMessage =
-                        "没有识别到字体。看到的文件: \(list)。支持 ttf/otf/ttc 及 zip 包（rar/7z 请先解压或转 zip）"
+                } else {
+                    // 失败必须明确弹错，绝不静默无反应。
+                    let list = seen.isEmpty ? "（无）"
+                        : seen.prefix(8).joined(separator: "、")
+                    let message =
+                        "没有导入到字体。看到的文件: \(list)。支持 ttf/otf/ttc 及 zip 包（rar/7z 请先解压或转 zip）；iCloud 文件请先在「文件」App 里下载完成再导入"
+                    self.importMessage = message
+                    self.errorMessage = message
                 }
             }
         }
+    }
+
+    private func setImportStage(_ stage: String) {
+        DispatchQueue.main.async { self.importStage = stage }
+    }
+
+    /// NSFileCoordinator 协调读取拷贝；协调失败时回退直接拷贝。
+    /// 返回 nil 表示成功，否则为错误描述。
+    private func coordinatedCopy(from src: URL, to dest: URL) -> String? {
+        var coordError: NSError? = nil
+        var copyError: Error? = nil
+        NSFileCoordinator().coordinate(
+            readingItemAt: src, options: [.withoutChanges],
+            error: &coordError) { readURL in
+            do {
+                try FileManager.default.copyItem(at: readURL, to: dest)
+            } catch {
+                copyError = error
+            }
+        }
+        if copyError == nil && coordError == nil { return nil }
+        // 回退：授权仍在有效期内，直接拷贝一次。
+        try? FileManager.default.removeItem(at: dest)
+        do {
+            try FileManager.default.copyItem(at: src, to: dest)
+            return nil
+        } catch {
+            return (copyError ?? coordError ?? error).localizedDescription
+        }
+    }
+
+    /// iCloud 文件未下载时触发下载并等待（后台队列轮询，上限约 120 秒）。
+    /// 非 iCloud 文件直接返回 nil；超时/失败返回错误描述。
+    private func waitForUbiquitousDownload(_ url: URL) -> String? {
+        let keys: Set<URLResourceKey> = [.isUbiquitousItemKey,
+                                         .ubiquitousItemDownloadingStatusKey,
+                                         .ubiquitousItemIsDownloadingKey]
+        guard let values = try? url.resourceValues(forKeys: keys),
+              values.isUbiquitousItem == true else { return nil }
+        if values.ubiquitousItemDownloadingStatus == .current { return nil }
+        setImportStage("等待 iCloud 下载：\(url.lastPathComponent)")
+        do {
+            try FileManager.default.startDownloadingUbiquitousItem(at: url)
+        } catch {
+            return "iCloud 下载失败：\(error.localizedDescription)"
+        }
+        let deadline = Date().addingTimeInterval(120)
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.5)
+            guard let v = try? url.resourceValues(forKeys: keys) else { continue }
+            if v.ubiquitousItemDownloadingStatus == .current { return nil }
+            if v.ubiquitousItemIsDownloading != true
+                && v.ubiquitousItemDownloadingStatus == .notDownloaded {
+                // 下载未真正开始（可能需在文件 App 手动点下载）。
+                try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+            }
+        }
+        return "iCloud 文件下载超时，请先在「文件」App 里点开下载完成再导入"
+    }
+
+    /// 只读前 4 字节判断字体/zip 魔数，文件夹导入时跳过无关大文件。
+    private static func hasFontOrZipMagic(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else {
+            return false
+        }
+        defer { try? handle.close() }
+        let head = [UInt8](handle.readData(ofLength: 4))
+        if head.count >= 2 && head[0] == 0x50 && head[1] == 0x4B { return true }
+        guard head.count == 4 else { return false }
+        return head == [0x00, 0x01, 0x00, 0x00]
+            || head == Array("OTTO".utf8)
+            || head == Array("ttcf".utf8)
+            || head == Array("true".utf8)
+            || head == Array("typ1".utf8)
     }
 
     /// 按文件头魔数识别，不依赖扩展名；zip 递归（含嵌套 zip，上限 3 层）。

@@ -2,11 +2,14 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// 导入类型：字体文件 + zip 字体包 + 文件夹（合并 FontLens 导入能力）。
-/// 含 .data/.item 兜底，实际按文件头魔数识别，不依赖扩展名。
+/// 含 .data 兜底未知扩展名，实际按文件头魔数识别，不依赖扩展名；
+/// 不用 .item（public.item 与 .folder 混选时证书版选择器点「打开」
+/// 可能无回调），rar/7z 也允许选中，导入时给出明确诊断而非没反应。
 enum FontFileTypes {
     static var all: [UTType] {
-        var types: [UTType] = [.font, .zip, .data, .item, .folder]
-        for ext in ["ttf", "otf", "ttc", "otc"] {
+        var types: [UTType] = [.font, .zip, .archive, .data, .folder]
+        for ext in ["ttf", "otf", "ttc", "otc", "woff", "woff2",
+                    "rar", "7z"] {
             if let t = UTType(filenameExtension: ext) { types.append(t) }
         }
         return types
@@ -43,10 +46,16 @@ struct FontLibraryBar: View {
                 Button {
                     showImporter = true
                 } label: {
-                    Label("导入字体", systemImage: "plus.circle.fill")
+                    Label(appState.isImporting
+                          ? (appState.importStage.isEmpty
+                             ? "导入中…" : appState.importStage)
+                          : "导入字体",
+                          systemImage: "plus.circle.fill")
                         .font(.subheadline.bold())
                         .foregroundStyle(theme.accent)
+                        .lineLimit(1)
                 }
+                .disabled(appState.isImporting)
             }
             if appState.entries.isEmpty {
                 Button {
