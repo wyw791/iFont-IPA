@@ -1,0 +1,61 @@
+name: Build FontLens IPA (unsigned)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'fontlens/**'
+      - '.github/workflows/build-fontlens.yml'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: brew install xcodegen ldid
+
+      - name: Generate Xcode project
+        working-directory: fontlens
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        working-directory: fontlens
+        run: |
+          xcodebuild \
+            -project FontLens.xcodeproj \
+            -scheme FontLens \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ../build-fontlens \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package certificate IPA
+        run: |
+          APP=$(find build-fontlens -name 'FontLens.app' -path '*Release-iphoneos*' | head -1)
+          echo "APP=$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -r fontlens-certificate.ipa Payload
+          rm -rf Payload
+
+      - name: Package TrollStore IPA
+        run: |
+          APP=$(find build-fontlens -name 'FontLens.app' -path '*Release-iphoneos*' | head -1)
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          ldid -Sfontlens/Entitlements/trollstore.entitlements Payload/FontLens.app/FontLens
+          zip -r fontlens-trollstore.ipa Payload
+          rm -rf Payload
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FontLens-IPA
+          path: |
+            fontlens-certificate.ipa
+            fontlens-trollstore.ipa
