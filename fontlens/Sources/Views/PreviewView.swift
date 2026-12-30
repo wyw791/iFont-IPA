@@ -1,6 +1,5 @@
 import SwiftUI
 import CoreText
-import PhotosUI
 
 struct PreviewView: View {
     @EnvironmentObject var store: FontStore
@@ -10,12 +9,6 @@ struct PreviewView: View {
     @State private var embolden: Double = 0      // ‰，真实轮廓加粗
     @State private var lineSpacing: Double = 6   // pt，多行行距
 
-    // 自定义图片预览
-    @State private var bgPhotoItem: PhotosPickerItem? = nil
-    @State private var bgImage: UIImage? = nil
-    @State private var textOffset: CGSize = .zero
-    @State private var dragStartOffset: CGSize = .zero
-    @State private var textColor: Color = .white
 
     /// 所有场景展示的字符集合，保证加粗子集全覆盖。
     private var allPreviewText: String {
@@ -32,7 +25,6 @@ struct PreviewView: View {
                     if let entry = store.selected {
                         header(entry)
                         controls
-                        customImageSection
                         scenes(entry)
                     } else {
                         Text("先到字体库导入字体，再回来预览。")
@@ -53,18 +45,6 @@ struct PreviewView: View {
             .onChange(of: provider.emboldenCap) { cap in
                 if embolden > cap { embolden = cap }
                 requestUpdate()
-            }
-            .onChange(of: bgPhotoItem) { item in
-                guard let item = item else { return }
-                Task {
-                    if let data = try? await item.loadTransferable(type: Data.self),
-                       let image = UIImage(data: data) {
-                        await MainActor.run {
-                            bgImage = Recognizer.normalized(image)
-                            textOffset = .zero
-                        }
-                    }
-                }
             }
         }
     }
@@ -140,63 +120,6 @@ struct PreviewView: View {
     private func font(_ pt: CGFloat) -> Font {
         guard let ct = provider.ctFont else { return .system(size: pt) }
         return Font(PreviewFontProvider.scaled(ct, size: pt))
-    }
-
-    // MARK: 自定义图片预览
-
-    private var customImageSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("自定义图片预览").font(.subheadline.bold())
-                    .foregroundStyle(.secondary)
-                Spacer()
-                ColorPicker("文字颜色", selection: $textColor)
-                    .labelsHidden()
-                PhotosPicker(selection: $bgPhotoItem, matching: .images) {
-                    Label(bgImage == nil ? "上传图片" : "换图", systemImage: "photo")
-                        .font(.subheadline)
-                }
-            }
-            if let bg = bgImage {
-                GeometryReader { geo in
-                    ZStack {
-                        Image(uiImage: bg)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: geo.size.width, height: 300)
-                            .clipped()
-                        Text(text + "\n春江潮水连海平")
-                            .font(font(CGFloat(size)))
-                            .lineSpacing(CGFloat(lineSpacing))
-                            .foregroundStyle(textColor)
-                            .multilineTextAlignment(.center)
-                            .shadow(color: .black.opacity(0.35), radius: 2, x: 0, y: 1)
-                            .offset(textOffset)
-                            .gesture(
-                                DragGesture()
-                                    .onChanged { value in
-                                        textOffset = CGSize(
-                                            width: dragStartOffset.width + value.translation.width,
-                                            height: dragStartOffset.height + value.translation.height)
-                                    }
-                                    .onEnded { _ in dragStartOffset = textOffset }
-                            )
-                    }
-                    .frame(width: geo.size.width, height: 300)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                }
-                .frame(height: 300)
-                Text("拖动文字可调整位置；字号/粗细/行距/颜色实时生效。")
-                    .font(.caption).foregroundStyle(.secondary)
-            } else {
-                Text("上传一张图片（壁纸、截图等），预览文字会叠加在图上，可拖动位置。")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                    .background(Color(.secondarySystemBackground),
-                                in: RoundedRectangle(cornerRadius: 14))
-            }
-        }
     }
 
     // MARK: 场景预览

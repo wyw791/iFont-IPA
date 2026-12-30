@@ -19,6 +19,10 @@ struct RecognizeView: View {
     @State private var aiWorking = false
     @State private var aiResult: String? = nil
     @State private var aiError: String? = nil
+    @State private var aiDiagnostic: String? = nil
+    @State private var testWorking = false
+    @State private var testResult: String? = nil
+    @State private var testDiagnostic: String? = nil
 
     var body: some View {
         NavigationStack {
@@ -108,8 +112,29 @@ struct RecognizeView: View {
                         .textInputAutocapitalization(.never)
                 }
                 labeledField("模型", text: $aiModel, placeholder: "gpt-4o-mini")
-                Text("支持任意 OpenAI 兼容接口（需视觉模型）。Key 只保存在本机，不会上传到除你填写的接口外的任何地方。")
+                Text("支持任意 OpenAI 兼容接口（需视觉模型）；模型名含 claude 时自动改走 Anthropic Messages 格式。Key 只保存在本机，不会上传到除你填写的接口外的任何地方。")
                     .font(.caption2).foregroundStyle(.secondary)
+                Button {
+                    runTest()
+                } label: {
+                    HStack(spacing: 8) {
+                        if testWorking { ProgressView() }
+                        Label(testWorking ? "测试中…" : "测试连接",
+                              systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+                    .background(Color.accentColor.opacity(0.15),
+                                in: RoundedRectangle(cornerRadius: 10))
+                }
+                .disabled(testWorking)
+                if let testResult = testResult {
+                    Text(testResult)
+                        .font(.subheadline)
+                        .textSelection(.enabled)
+                }
+                if let testDiagnostic = testDiagnostic {
+                    diagnosticGroup(testDiagnostic)
+                }
             }
             .padding(.top, 8)
         } label: {
@@ -156,7 +181,7 @@ struct RecognizeView: View {
             if let aiResult = aiResult {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("AI 识别结果").font(.headline)
-                    Text(aiResult)
+                    Text(markdownAttributed(aiResult))
                         .font(.body)
                         .textSelection(.enabled)
                 }
@@ -164,6 +189,48 @@ struct RecognizeView: View {
                 .padding(12)
                 .background(Color(.secondarySystemBackground),
                             in: RoundedRectangle(cornerRadius: 14))
+            }
+            if let aiDiagnostic = aiDiagnostic {
+                diagnosticGroup(aiDiagnostic)
+            }
+        }
+    }
+
+    /// AI 结果常含 Markdown（**加粗** 等），按 Markdown 渲染避免星号原样显示；解析失败回退纯文本。
+    private func markdownAttributed(_ text: String) -> AttributedString {
+        (try? AttributedString(markdown: text,
+                               options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)))
+            ?? AttributedString(text)
+    }
+
+    /// 可展开的诊断信息（请求 URL/模型/HTTP 状态/响应前 500 字，不含 Key）。
+    private func diagnosticGroup(_ text: String) -> some View {
+        DisclosureGroup {
+            Text(text)
+                .font(.caption.monospaced())
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 6)
+        } label: {
+            Label("诊断信息", systemImage: "stethoscope")
+                .font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+
+    private func runTest() {
+        testWorking = true
+        testResult = nil
+        testDiagnostic = nil
+        let base = aiBaseURL
+        let key = aiAPIKey
+        let model = aiModel
+        Task {
+            let outcome = await AIFontRecognizer.testConnection(
+                baseURL: base, apiKey: key, model: model)
+            await MainActor.run {
+                testResult = outcome.text ?? outcome.error
+                testDiagnostic = outcome.diagnostic
+                testWorking = false
             }
         }
     }
@@ -173,23 +240,18 @@ struct RecognizeView: View {
         aiWorking = true
         aiError = nil
         aiResult = nil
+        aiDiagnostic = nil
         let base = aiBaseURL
         let key = aiAPIKey
         let model = aiModel
         Task {
-            do {
-                let result = try await AIFontRecognizer.recognize(
-                    image: shot, baseURL: base, apiKey: key, model: model)
-                await MainActor.run {
-                    aiResult = result
-                    aiWorking = false
-                }
-            } catch {
-                await MainActor.run {
-                    aiError = (error as? LocalizedError)?.errorDescription
-                        ?? error.localizedDescription
-                    aiWorking = false
-                }
+            let outcome = await AIFontRecognizer.recognize(
+                image: shot, baseURL: base, apiKey: key, model: model)
+            await MainActor.run {
+                aiResult = outcome.text
+                aiError = outcome.error
+                aiDiagnostic = outcome.diagnostic
+                aiWorking = false
             }
         }
     }
@@ -264,6 +326,7 @@ struct RecognizeView: View {
         status = nil
         aiResult = nil
         aiError = nil
+        aiDiagnostic = nil
         working = true
         let storeRef = store
         DispatchQueue.global(qos: .userInitiated).async {
