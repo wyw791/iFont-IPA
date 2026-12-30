@@ -25,7 +25,7 @@ struct PreviewView: View {
                     if let entry = store.selected {
                         header(entry)
                         controls
-                        scenes(entry)
+                        phoneMockup(entry)
                     } else {
                         Text("先到字体库导入字体，再回来预览。")
                             .foregroundStyle(.secondary)
@@ -122,39 +122,75 @@ struct PreviewView: View {
         return Font(PreviewFontProvider.scaled(ct, size: pt))
     }
 
-    // MARK: 场景预览
+    // MARK: 整张手机效果图
 
+    /// 一张完整的手机效果图：所有场景拼进同一个大圆角手机框，
+    /// 全部用当前字体 + 字号/粗细/行距实时渲染。
     @ViewBuilder
-    private func scenes(_ entry: FontEntry) -> some View {
-        let s = CGFloat(size)
-        // 锁屏时钟
-        sceneCard(title: "锁屏") {
-            VStack(spacing: 2) {
-                Text("12月30日 星期三").font(font(s * 0.8))
-                Text("15:54").font(font(s * 3.2))
-                Text(text).font(font(s * 0.8)).lineLimit(1)
+    private func phoneMockup(_ entry: FontEntry) -> some View {
+        let s = CGFloat(size)   // 正文字号基准，默认 20pt
+        VStack(spacing: 0) {
+            // 状态栏 + 锁屏（渐变壁纸区）
+            VStack(spacing: 0) {
+                HStack {
+                    Text("15:54").font(font(s * 0.85)).bold()
+                    Spacer()
+                    HStack(spacing: 6) {
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                        Text("5G").font(font(s * 0.75))
+                        Image(systemName: "wifi")
+                        Image(systemName: "battery.75")
+                    }
+                    .font(.system(size: s * 0.7))
+                }
+                .padding(.horizontal, 22)
+                .padding(.top, 14)
+                VStack(spacing: 4) {
+                    Text("12月30日 星期三").font(font(s * 0.95))
+                    Text("15:54").font(font(s * 4.2))
+                    Text(text).font(font(s * 0.95)).lineLimit(1)
+                }
+                .padding(.top, 26)
+                // 通知横幅（锁屏通知样式）
+                HStack(alignment: .top, spacing: 12) {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color.green)
+                        .frame(width: 44, height: 44)
+                        .overlay(Text("微").foregroundStyle(.white).font(font(s)))
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack {
+                            Text("微信").font(font(s * 0.9)).bold()
+                            Spacer()
+                            Text("现在").font(font(s * 0.75)).opacity(0.8)
+                        }
+                        Text(text).font(font(s * 0.95)).lineLimit(2)
+                            .lineSpacing(CGFloat(lineSpacing))
+                    }
+                }
+                .padding(14)
+                .background(.white.opacity(0.28),
+                            in: RoundedRectangle(cornerRadius: 22))
+                .padding(.horizontal, 14)
+                .padding(.top, 30)
+                .padding(.bottom, 34)
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 18)
             .foregroundStyle(.white)
             .background(LinearGradient(colors: [.indigo, .purple],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing),
-                        in: RoundedRectangle(cornerRadius: 20))
-        }
-        // 微信聊天
-        sceneCard(title: "微信聊天") {
-            VStack(alignment: .leading, spacing: 8) {
+                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+
+            // 微信聊天
+            VStack(alignment: .leading, spacing: 12) {
                 bubble(text, mine: false, size: s)
                 bubble("这个字体装上效果怎么样？", mine: true, size: s)
                 bubble("春江潮水连海平，海上明月共潮生", mine: false, size: s)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(Color(.secondarySystemBackground),
-                        in: RoundedRectangle(cornerRadius: 16))
-        }
-        // 设置列表
-        sceneCard(title: "设置列表") {
+            .padding(16)
+            .background(Color(.secondarySystemBackground))
+
+            Divider()
+
+            // 设置列表
             VStack(spacing: 0) {
                 settingRow("飞行模式", "关闭", s)
                 Divider()
@@ -164,71 +200,48 @@ struct PreviewView: View {
                 Divider()
                 settingRow(text, "", s)
             }
-            .padding(.horizontal, 12)
-            .background(Color(.secondarySystemBackground),
-                        in: RoundedRectangle(cornerRadius: 16))
-        }
-        // 通知横幅
-        sceneCard(title: "通知横幅") {
-            HStack(alignment: .top, spacing: 10) {
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.green)
-                    .frame(width: 36, height: 36)
-                    .overlay(Text("微").foregroundStyle(.white).font(.headline))
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text("微信").font(font(s * 0.85)).bold()
-                        Spacer()
-                        Text("现在").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Text(text).font(font(s * 0.9)).lineLimit(2)
-                }
-            }
-            .padding(12)
-            .background(Color(.secondarySystemBackground),
-                        in: RoundedRectangle(cornerRadius: 20))
-        }
-        // 桌面图标标签
-        sceneCard(title: "桌面图标") {
-            HStack(spacing: 22) {
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+            .background(Color(.systemBackground))
+
+            Divider()
+
+            // 桌面图标行
+            HStack(spacing: 26) {
                 ForEach(["微信", "相册", "设置", "时钟"], id: \.self) { name in
-                    VStack(spacing: 5) {
-                        RoundedRectangle(cornerRadius: 14)
+                    VStack(spacing: 6) {
+                        RoundedRectangle(cornerRadius: 16)
                             .fill(Color.accentColor.opacity(0.85))
-                            .frame(width: 56, height: 56)
-                        Text(name).font(font(max(11, s * 0.6)))
+                            .frame(width: 64, height: 64)
+                        Text(name).font(font(max(13, s * 0.7)))
                     }
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .background(Color(.secondarySystemBackground),
-                        in: RoundedRectangle(cornerRadius: 16))
-        }
-        // 文章段落
-        sceneCard(title: "文章段落") {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(text).font(font(s * 1.1)).bold()
+            .padding(.vertical, 20)
+            .background(Color(.secondarySystemBackground))
+
+            Divider()
+
+            // 文章段落
+            VStack(alignment: .leading, spacing: 10) {
+                Text(text).font(font(s * 1.15)).bold()
                 Text("春江潮水连海平，海上明月共潮生。滟滟随波千万里，何处春江无月明。江流宛转绕芳甸，月照花林皆似霰。")
                     .font(font(s))
                     .lineSpacing(CGFloat(lineSpacing))
                 Text("The quick brown fox jumps over the lazy dog 0123456789")
-                    .font(font(s * 0.9))
+                    .font(font(s * 0.95))
                     .foregroundStyle(.secondary)
+                    .lineSpacing(CGFloat(lineSpacing))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .background(Color(.secondarySystemBackground),
-                        in: RoundedRectangle(cornerRadius: 16))
+            .padding(18)
+            .background(Color(.systemBackground))
         }
-    }
-
-    private func sceneCard<Content: View>(title: String,
-                                          @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.subheadline.bold()).foregroundStyle(.secondary)
-            content()
-        }
+        .clipShape(RoundedRectangle(cornerRadius: 36))
+        .overlay(RoundedRectangle(cornerRadius: 36)
+            .stroke(Color.primary.opacity(0.18), lineWidth: 2))
+        .shadow(color: .black.opacity(0.12), radius: 12, y: 4)
     }
 
     private func bubble(_ t: String, mine: Bool, size s: CGFloat) -> some View {
@@ -236,7 +249,7 @@ struct PreviewView: View {
             if mine { Spacer(minLength: 40) }
             Text(t)
                 .font(font(s))
-                .padding(.horizontal, 12).padding(.vertical, 8)
+                .padding(.horizontal, 14).padding(.vertical, 10)
                 .background(mine ? Color.green.opacity(0.85) : Color(.systemBackground),
                             in: RoundedRectangle(cornerRadius: 10))
             if !mine { Spacer(minLength: 40) }
