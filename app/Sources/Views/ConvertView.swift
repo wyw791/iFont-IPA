@@ -1,5 +1,6 @@
 import SwiftUI
 import CoreText
+import UIKit
 
 /// 转换页：预览优先（B）+ 四步流程进度（A）。
 /// 预览用处理后真实字形渲染：大小百分比缩放、行距实时行高、
@@ -10,6 +11,7 @@ struct ConvertView: View {
     @StateObject private var preview = PreviewEngine()
     @State private var options = ConvertOptions()
     @State private var showImporter = false
+    @State private var showShare = false
     @State private var loadedEntryID: String? = nil
 
     private var face: FontFace? { appState.selectedFace }
@@ -304,7 +306,7 @@ struct ConvertView: View {
                     ForEach(report.notes, id: \.self) { note in
                         Text(note).font(.caption).foregroundStyle(theme.muted)
                     }
-                    ShareLink(item: url) {
+                    Button { showShare = true } label: {
                         Label("导出 / 分享 \(report.outputName)", systemImage: "square.and.arrow.up")
                             .font(.headline)
                             .frame(maxWidth: .infinity).padding(.vertical, 12)
@@ -322,5 +324,19 @@ struct ConvertView: View {
             Text("iOS 27 无巨魔时：证书版转换导出后，用 Facet 替换。")
                 .font(.caption).foregroundStyle(theme.muted)
         }
+        .sheet(isPresented: $showShare) {
+            if let url = appState.lastResultURL {
+                ActivityView(items: [url])
+            }
+        }
     }
+}
+
+/// UIKit 分享面板（ShareLink 分享 .ttc 在部分系统上会闪退，改用它）。
+struct ActivityView: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }
