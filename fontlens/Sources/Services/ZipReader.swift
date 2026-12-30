@@ -32,13 +32,22 @@ enum ZipReader {
             if path.contains("__MACOSX") { continue }
             let fileName = (path as NSString).lastPathComponent
             if fileName.hasPrefix(".") { continue }
-            guard let raw = entryData(b, localOff: localOff, compSize: compSize) else { continue }
+            let ext = (path as NSString).pathExtension.lowercased()
+            let wanted = ["ttf","otf","ttc","otc","zip",""].contains(ext)
+            if !wanted { continue }
+            guard let raw = entryData(b, localOff: localOff, compSize: compSize) else {
+                result.append(ZipEntry(path: path + "(定位失败)", data: Data())); continue
+            }
             if method == 0 {
                 result.append(ZipEntry(path: path, data: raw))
             } else if method == 8 {
                 if let inflated = inflate(raw, expectedSize: uncompSize) {
                     result.append(ZipEntry(path: path, data: inflated))
+                } else {
+                    result.append(ZipEntry(path: path + "(解压失败)", data: Data()))
                 }
+            } else {
+                result.append(ZipEntry(path: path + "(压缩方式\(method)不支持)", data: Data()))
             }
         }
         return result

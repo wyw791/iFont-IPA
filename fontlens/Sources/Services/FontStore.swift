@@ -64,21 +64,26 @@ final class FontStore: ObservableObject {
     @discardableResult
     func importFiles(_ urls: [URL]) -> Int {
         var added = 0
+        var seen: [String] = []
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else { continue }
-            let ext = url.pathExtension.lowercased()
-            if ext == "zip" {
-                for entry in ZipReader.entries(in: data) {
-                    let e = (entry.path as NSString).pathExtension.lowercased()
-                    if FontStore.fontExtensions.contains(e) {
-                        added += addFont(data: entry.data, sourceName: entry.path)
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                // 导入整个文件夹: 递归找字体 (如系统字体包解压后的目录)
+                if let en = FileManager.default.enumerator(at: url, includingPropertiesForKeys: nil) {
+                    for case let f as URL in en {
+                        if let d = try? Data(contentsOf: f) {
+                            added += importData(d, name: f.lastPathComponent, depth: 0, seen: &seen)
+                        }
                     }
                 }
-            } else if FontStore.fontExtensions.contains(ext) {
-                added += addFont(data: data, sourceName: url.lastPathComponent)
+                continue
             }
+            guard let data = try? Data(contentsOf: url) else {
+                seen.append(url.lastPathComponent + "(读取失败)"); continue
+            }
+            added += importData(data, name: url.lastPathComponent, depth: 0, seen: &seen)
         }
         if added > 0 {
             entries.sort(by: { $0.displayName < $1.displayName })
@@ -86,9 +91,38 @@ final class FontStore: ObservableObject {
             if selectedID == nil { selectedID = entries.first?.id }
             message = "已导入 \(added) 个字体面"
         } else {
-            message = "没有识别到字体文件（支持 ttf/otf/ttc/otc 及含字体的 zip）"
+            let list = seen.prefix(8).joined(separator: "、")
+            message = "没有识别到字体。看到的文件: \(list.isEmpty ? "无" : list)。支持 ttf/otf/ttc 及 zip 包（rar/7z 请先解压或转 zip）"
         }
         return added
+    }
+
+    /// 按文件头魔数识别，不依赖扩展名；zip 递归（含嵌套 zip）。
+    private func importData(_ data: Data, name: String, depth: Int, seen: inout [String]) -> Int {
+        if data.isEmpty { seen.append((name as NSString).lastPathComponent); return 0 }
+        let head = [UInt8](data.prefix(4))
+        let isZip = head.count >= 2 && head[0] == 0x50 && head[1] == 0x4B
+        let isFont = head.count == 4 && (
+            head == [0x00, 0x01, 0x00, 0x00] ||           // TrueType
+            head == Array("OTTO".utf8) ||                  // CFF OpenType
+            head == Array("ttcf".utf8) ||                  // TTC
+            head == Array("true".utf8) || head == Array("typ1".utf8))
+        if isZip && depth < 3 {
+            var added = 0
+            let entriesInZip = ZipReader.entries(in: data)
+            if entriesInZip.isEmpty { seen.append(name + "(zip 解析为空)") }
+            for entry in entriesInZip {
+                added += importData(entry.data, name: entry.path, depth: depth + 1, seen: &seen)
+            }
+            return added
+        }
+        if isFont {
+            let n = addFont(data: data, sourceName: name)
+            if n == 0 { seen.append(name + "(字体解析失败)") }
+            return n
+        }
+        seen.append((name as NSString).lastPathComponent)
+        return 0
     }
 
     private func addFont(data: Data, sourceName: String) -> Int {
@@ -143,7 +177,7 @@ final class FontStore: ObservableObject {
 
 enum ImportTypes {
     static var fontsAndZip: [UTType] {
-        var types: [UTType] = [.zip]
+        var types: [UTType] = [.zip, .data, .item, .folder]
         for ext in ["ttf", "otf", "ttc", "otc"] {
             if let t = UTType(filenameExtension: ext) { types.append(t) }
         }
