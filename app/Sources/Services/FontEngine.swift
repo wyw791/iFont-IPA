@@ -24,7 +24,7 @@ struct ConvertOptions: Codable, Equatable {
     var compatManual: String = CompatLayer.ios9_17.rawValue
     var sizePct: Double = 0             // -30...30
     var linePct: Double = 0             // -50...100
-    var emboldenPermille: Double = 0    // 0...cap（动态上限）
+    var emboldenPermille: Double = 0    // -thinCap...cap（负值真实内缩变细，动态钳制）
     var previewText: String = "我爱的小字体预览 Abc123"
 
     var weightMode: WeightMode { WeightMode(rawValue: mode) ?? .dual }
@@ -59,6 +59,7 @@ enum FontEngine {
     // 单字重伪字重加粗强度（em 千分比，与 convert.py 一致）
     static let pseudoMediumPermille: Double = 10
     static let pseudoBoldPermille: Double = 18
+    static let pseudoLightPermille: Double = 8
 
     // MARK: 缺字检测（missing.py 移植）
 
@@ -101,7 +102,7 @@ enum FontEngine {
                                sizePct: Double, linePct: Double,
                                emboldenPermille: Double,
                                progress: ((Double) -> Void)? = nil) throws
-        -> [(String, TableBlob)] {
+        -> (tables: [(String, TableBlob)], sfVersion: UInt32, convertedCFF: Bool) {
         let face = parsed.faces[faceIndex]
         // 静态化：去掉签名与可变字体表（转换产物是静态 PingFang 模板面）
         let dropped: Set<String> = ["STAT", "DSIG", "fvar", "gvar", "avar",
@@ -111,20 +112,55 @@ enum FontEngine {
             tables[tag] = Data(parsed.bytes[range])
         }
 
+        var sfVersion = face.sfVersion
+        var convertedCFF = false
         if emboldenPermille != 0 {
-            guard face.outlineType == "glyf" else {
-                throw FontError.message("CFF 轮廓字体不支持真实加粗，请把粗细滑杆归零后再转换")
+            guard face.weightAdjustableOutline else {
+                throw FontError.message(face.isCFF2
+                    ? "CFF2 可变字体暂不支持真实加粗/变细，请把粗细滑杆归零后再转换"
+                    : "该字体轮廓类型不支持真实加粗/变细，请把粗细滑杆归零后再转换")
+            }
+            // 粗细范围校验：超出该面可调幅度明确报错，不模拟、不硬缩崩坏
+            if emboldenPermille > face.emboldenCapPermille && !face.isVariable {
+                throw FontError.message(
+                    "加粗幅度超出范围（该字体最多外扩 \(Int(face.emboldenCapPermille))‰），请调小后再转换")
+            }
+            if emboldenPermille < -face.thinCapPermille {
+                throw FontError.message(
+                    "变细幅度超出范围（该字体最多内缩 \(Int(face.thinCapPermille))‰），请调小后再转换")
             }
             let strength = emboldenPermille / 1000.0 * Double(face.unitsPerEm)
-            let rebuilt = FontBinary.rebuildGlyf(bytes: parsed.bytes, face: face,
-                                                 strength: strength, onlyGIDs: nil,
-                                                 progress: progress)
-            tables["glyf"] = rebuilt.glyf
-            tables["loca"] = rebuilt.loca
+            if face.outlineType == "CFF" {
+                // CFF 真实粗细：Type2 轮廓转 glyf 后走同一外扩/内缩管线
+                let built = try CFFOutlines.buildGlyf(
+                    bytes: parsed.bytes, face: face, strength: strength,
+                    onlyGIDs: nil, progress: progress)
+                tables["glyf"] = built.glyf
+                tables["loca"] = built.loca
+                tables.removeValue(forKey: "CFF ")
+                tables.removeValue(forKey: "CFF2")
+                tables.removeValue(forKey: "VORG")
+                tables["maxp"] = CFFOutlines.patchedMaxp(
+                    tables["maxp"], numGlyphs: face.numGlyphs,
+                    maxPoints: built.maxPoints, maxContours: built.maxContours)
+                if var post = tables["post"], post.count >= 4 {
+                    post.setU32BE(0x00030000, at: 0)   // post 3.0 无字形名
+                    tables["post"] = post
+                }
+                sfVersion = 0x00010000
+                convertedCFF = true
+            } else {
+                let rebuilt = FontBinary.rebuildGlyf(bytes: parsed.bytes, face: face,
+                                                     strength: strength, onlyGIDs: nil,
+                                                     progress: progress)
+                tables["glyf"] = rebuilt.glyf
+                tables["loca"] = rebuilt.loca
+            }
             if var head = tables["head"] {
                 head.setI16BE(1, at: 50)   // indexToLocFormat = long
-                // 全局 bbox 按强度外扩
-                let expand = Int(strength.rounded()) + 1
+                head.setI16BE(0, at: 52)   // glyphDataFormat
+                // 全局 bbox 按强度外扩；内缩时保留原 bbox（偏大安全，不裁切）
+                let expand = strength > 0 ? Int(strength.rounded()) + 1 : 0
                 head.setI16BE(head.i16BE(at: 36) - expand, at: 36)
                 head.setI16BE(head.i16BE(at: 38) - expand, at: 38)
                 head.setI16BE(head.i16BE(at: 40) + expand, at: 40)
@@ -158,7 +194,7 @@ enum FontEngine {
             head.setU32BE(0, at: 8)   // checkSumAdjustment（TTC 内不使用）
             tables["head"] = head
         }
-        return tables.map { ($0.key, TableBlob($0.value)) }
+        return (tables.map { ($0.key, TableBlob($0.value)) }, sfVersion, convertedCFF)
     }
 
     /// OS/2 字重补丁（convert.py _patch_os2 移植）。
@@ -186,6 +222,12 @@ enum FontEngine {
         }
         guard (-50...100).contains(options.linePct) else {
             throw FontError.message("行距超出范围 [-50%, 100%]")
+        }
+        guard options.emboldenPermille >= -16 else {
+            throw FontError.message("变细幅度超出范围（最多内缩 16‰），请调小后再转换")
+        }
+        guard options.emboldenPermille <= 48 else {
+            throw FontError.message("加粗幅度超出范围（最多外扩 48‰），请调小后再转换")
         }
 
         // 源字重分类：TTC 跳过隐藏家族（与 Python 核心一致）
@@ -231,9 +273,6 @@ enum FontEngine {
         let baseCat = pickSourceCat(targetSubfamily: "Regular")
         let baseFaceIndex = sources[baseCat] ?? parsed.primaryFaceIndex
         let baseFace = parsed.faces[baseFaceIndex]
-        if options.emboldenPermille != 0 && baseFace.outlineType != "glyf" {
-            throw FontError.message("CFF 轮廓字体不支持真实加粗，请把粗细滑杆归零后再转换")
-        }
         if baseFace.isVariable {
             report.notes.append("可变字体已按默认字重静态化转换")
         }
@@ -253,25 +292,33 @@ enum FontEngine {
             } else if cat == "medium" || cat == "bold" {
                 faceIndex = baseFaceIndex
                 let pseudo = cat == "medium" ? pseudoMediumPermille : pseudoBoldPermille
-                if baseFace.outlineType == "glyf" {
-                    embolden += pseudo
+                if baseFace.weightAdjustableOutline {
+                    embolden = min(baseFace.emboldenCapPermille, embolden + pseudo)
                     report.pseudoWeights.append(cat)
                 } else {
-                    report.notes.append("CFF 字体无法生成伪\(cat == "medium" ? "中黑" : "粗体")，已用原字重代替")
+                    report.notes.append("该轮廓类型无法生成伪\(cat == "medium" ? "中黑" : "粗体")，已用原字重代替")
                 }
-            } else {
-                // light 等无源类别回退 base（变细未实现，不模拟）
+            } else if cat == "light" && baseFace.weightAdjustableOutline {
+                // 无 light 源：真实内缩生成伪细体（总幅度钳制在安全下限内）
                 faceIndex = baseFaceIndex
-                report.notes.append("缺少 \(cat) 字重源，已用常规字重代替（不变细模拟）")
+                embolden = max(-baseFace.thinCapPermille, embolden - pseudoLightPermille)
+                report.pseudoWeights.append(cat)
+            } else {
+                faceIndex = baseFaceIndex
+                report.notes.append("缺少 \(cat) 字重源，已用常规字重代替")
             }
-            let tables = try prepareVariant(
+            let prepared = try prepareVariant(
                 parsed: parsed, faceIndex: faceIndex,
                 sizePct: options.sizePct, linePct: options.linePct,
                 emboldenPermille: embolden,
-                progress: { p in progress(0.05 + p * 0.7, "真实加粗字形…") })
-            variants[cat] = tables
-            variantSfVersion[cat] = parsed.faces[faceIndex].sfVersion
-            return (parsed.faces[faceIndex].sfVersion, tables)
+                progress: { p in progress(0.05 + p * 0.7, "真实调整字形粗细…") })
+            if prepared.convertedCFF
+                && !report.notes.contains(where: { $0.contains("CFF 已转 glyf") }) {
+                report.notes.append("CFF 轮廓已转 glyf 并真实调整粗细（非元数据/描边模拟）")
+            }
+            variants[cat] = prepared.tables
+            variantSfVersion[cat] = prepared.sfVersion
+            return (prepared.sfVersion, prepared.tables)
         }
 
         let templates = PingFangTemplates.templates(for: compat)
@@ -320,29 +367,63 @@ enum FontEngine {
     // MARK: 预览字体数据（与转换共用管线，只处理预览字形子集）
 
     /// 生成单面 SFNT 数据供 CoreText 渲染。
-    /// emboldenPermille=0 或 CFF/可变时返回原面数据；glyf 时只加粗 text 涉及字形。
+    /// emboldenPermille=0 或可变时返回原面数据；glyf/CFF 时只处理 text
+    /// 涉及字形（CFF 子集转 glyf 后同一外扩/内缩管线，所见即所得）。
     static func previewFontData(parsed: ParsedFont, faceIndex: Int,
                                 emboldenPermille: Double, text: String) -> Data {
         let face = parsed.faces[faceIndex]
         var tables: [(String, Data)] = face.tables.map {
             ($0.key, Data(parsed.bytes[$0.value]))
         }
-        if emboldenPermille != 0 && face.outlineType == "glyf" && !face.isVariable {
+        var sfVersion = face.sfVersion
+        if emboldenPermille != 0 && face.weightAdjustableOutline && !face.isVariable {
             let strength = emboldenPermille / 1000.0 * Double(face.unitsPerEm)
             let gids = FontBinary.glyphIDs(for: text, bytes: parsed.bytes, face: face)
-            let rebuilt = FontBinary.rebuildGlyf(bytes: parsed.bytes, face: face,
-                                                 strength: strength, onlyGIDs: gids)
-            tables = tables.map { (tag, data) in
-                if tag == "glyf" { return (tag, rebuilt.glyf) }
-                if tag == "loca" { return (tag, rebuilt.loca) }
-                if tag == "head" {
-                    var head = data
-                    head.setI16BE(1, at: 50)
-                    return (tag, head)
+            if face.outlineType == "CFF" {
+                if let built = try? CFFOutlines.buildGlyf(
+                    bytes: parsed.bytes, face: face, strength: strength,
+                    onlyGIDs: gids) {
+                    tables = tables.filter {
+                        !["CFF ", "CFF2", "VORG"].contains($0.0)
+                    }.map { (tag, data) in
+                        if tag == "head" {
+                            var head = data
+                            head.setI16BE(1, at: 50)
+                            head.setI16BE(0, at: 52)
+                            return (tag, head)
+                        }
+                        if tag == "maxp" {
+                            return (tag, CFFOutlines.patchedMaxp(
+                                data, numGlyphs: face.numGlyphs,
+                                maxPoints: built.maxPoints,
+                                maxContours: built.maxContours))
+                        }
+                        if tag == "post", data.count >= 4 {
+                            var post = data
+                            post.setU32BE(0x00030000, at: 0)
+                            return (tag, post)
+                        }
+                        return (tag, data)
+                    }
+                    tables.append(("glyf", built.glyf))
+                    tables.append(("loca", built.loca))
+                    sfVersion = 0x00010000
                 }
-                return (tag, data)
+            } else {
+                let rebuilt = FontBinary.rebuildGlyf(bytes: parsed.bytes, face: face,
+                                                     strength: strength, onlyGIDs: gids)
+                tables = tables.map { (tag, data) in
+                    if tag == "glyf" { return (tag, rebuilt.glyf) }
+                    if tag == "loca" { return (tag, rebuilt.loca) }
+                    if tag == "head" {
+                        var head = data
+                        head.setI16BE(1, at: 50)
+                        return (tag, head)
+                    }
+                    return (tag, data)
+                }
             }
         }
-        return FontBinary.assembleSFNT(sfVersion: face.sfVersion, tables: tables)
+        return FontBinary.assembleSFNT(sfVersion: sfVersion, tables: tables)
     }
 }

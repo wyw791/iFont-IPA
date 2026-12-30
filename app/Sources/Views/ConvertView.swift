@@ -17,7 +17,9 @@ struct ConvertView: View {
     @State private var loadedEntryID: String? = nil
 
     private var face: FontFace? { appState.selectedFace }
-    private var cap: Double { face?.emboldenCapPermille ?? 20 }
+    private var cap: Double { face?.emboldenCapPermille ?? 32 }
+    private var safeCap: Double { face?.emboldenSafeCapPermille ?? 20 }
+    private var thinCap: Double { face?.thinCapPermille ?? 0 }
     private var isCFF: Bool { face?.outlineType == "CFF" && !(face?.isVariable ?? false) }
 
     private var step: Int {
@@ -53,9 +55,7 @@ struct ConvertView: View {
             .onAppear { syncFromSelection() }
             .onChange(of: appState.selectedID) { _ in syncFromSelection() }
             .onChange(of: appState.parsedVersion) { _ in
-                if options.emboldenPermille > cap {
-                    options.emboldenPermille = cap
-                }
+                options.emboldenPermille = min(max(options.emboldenPermille, -thinCap), cap)
                 refreshPreview()
             }
             .onChange(of: options) { newValue in
@@ -77,9 +77,7 @@ struct ConvertView: View {
         if loadedEntryID != entry.id {
             loadedEntryID = entry.id
             options = entry.options
-            if options.emboldenPermille > cap {
-                options.emboldenPermille = cap
-            }
+            options.emboldenPermille = min(max(options.emboldenPermille, -thinCap), cap)
         }
         refreshPreview()
     }
@@ -88,7 +86,7 @@ struct ConvertView: View {
         preview.update(parsed: appState.parsed,
                        entryID: appState.selectedID,
                        faceIndex: appState.selectedFaceIndex,
-                       emboldenPermille: isCFF ? 0 : options.emboldenPermille,
+                       emboldenPermille: options.emboldenPermille,
                        text: options.previewText + PreviewTexts.allSceneText)
     }
 
@@ -125,9 +123,9 @@ struct ConvertView: View {
                 infoChip("大小", byteString(entry.fileBytes))
             }
             if isCFF {
-                Label("CFF 轮廓字体不支持真实加粗，粗细滑杆已禁用（不做描边模拟）",
-                      systemImage: "exclamationmark.triangle")
-                    .font(.caption).foregroundStyle(theme.accent)
+                Label("CFF 轮廓将转 glyf 真实调整粗细（非元数据/描边模拟）",
+                      systemImage: "slider.horizontal.3")
+                    .font(.caption).foregroundStyle(theme.muted)
             } else if entry.isVariable {
                 Label("可变字体：粗细通过 wght 轴实时实例化",
                       systemImage: "slider.horizontal.3")
@@ -200,9 +198,9 @@ struct ConvertView: View {
 
             sliderRow("大小", value: $options.sizePct, range: -30...30, unit: "%")
             sliderRow("粗细", value: $options.emboldenPermille,
-                      range: 0...max(1, cap), unit: "‰", disabled: isCFF)
-            if !isCFF && appState.selectedEntry != nil {
-                Text("粗细为真实轮廓外扩，上限 \(Int(cap))‰（按字体字重/UPM 动态限制，防孔洞糊死）")
+                      range: -thinCap...max(1, cap), unit: "‰")
+            if appState.selectedEntry != nil {
+                Text(options.emboldenPermille > safeCap ? "加粗较强，部分字形孔洞可能糊死（范围 -\(Int(thinCap))‰ ~ +\(Int(cap))‰）。" : "粗细为真实轮廓外扩/内缩（负值变细），范围 -\(Int(thinCap))‰ ~ +\(Int(cap))‰（按字体字重/UPM 动态限制）")
                     .font(.caption2).foregroundStyle(theme.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -232,7 +230,8 @@ struct ConvertView: View {
                            disabled: Bool = false) -> some View {
         HStack {
             Text(label).foregroundStyle(theme.text).frame(width: 44, alignment: .leading)
-            Slider(value: value, in: range).tint(theme.accent).disabled(disabled)
+            CompactSlider(theme: theme, value: value, range: range)
+                .disabled(disabled)
             Text("\(Int(value.wrappedValue.rounded()))\(unit)")
                 .font(.footnote.monospacedDigit()).foregroundStyle(theme.muted)
                 .frame(width: 52, alignment: .trailing)

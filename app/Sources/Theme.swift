@@ -64,3 +64,81 @@ final class ThemeStore: ObservableObject {
         return AppTheme.byID(themeID)
     }
 }
+
+/// 紧凑自定义滑杆：替代系统 Slider（真机上圆钮巨大白色、很抢眼）。
+/// 轨道 4pt 圆角、主题色填充已选段，圆钮 20pt 白底描边带阴影。
+/// 点按/拖动均可调，step 非 nil 时吸附到步长网格；
+/// onEditingEnded 在松手时回调（CFF 字重面吸附用）。
+struct CompactSlider: View {
+    let theme: AppTheme
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    var step: Double? = nil
+    var onEditingEnded: (() -> Void)? = nil
+
+    private let thumbSize: CGFloat = 20
+    private let trackHeight: CGFloat = 4
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = max(1, geo.size.width)
+            let fraction = fraction(for: value)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(theme.line)
+                    .frame(height: trackHeight)
+                Capsule()
+                    .fill(theme.accent)
+                    .frame(width: max(trackHeight, width * fraction),
+                           height: trackHeight)
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: thumbSize, height: thumbSize)
+                    .overlay(Circle().stroke(theme.line, lineWidth: 0.8))
+                    .shadow(color: .black.opacity(0.18), radius: 3, x: 0, y: 1)
+                    .offset(x: (width - thumbSize) * fraction)
+            }
+            .frame(height: 24)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { gesture in
+                        let x = min(max(gesture.location.x, 0), width)
+                        setValue(fraction: Double(x / width))
+                    }
+                    .onEnded { _ in onEditingEnded?() }
+            )
+        }
+        .frame(height: 24)
+        .accessibilityElement(children: .ignore)
+        .accessibilityValue(Text("\(Int(value.rounded()))"))
+        .accessibilityAdjustableAction { direction in
+            let delta = step ?? (range.upperBound - range.lowerBound) / 20
+            switch direction {
+            case .increment: setValue(value + delta)
+            case .decrement: setValue(value - delta)
+            @unknown default: break
+            }
+            onEditingEnded?()
+        }
+    }
+
+    private func fraction(for v: Double) -> CGFloat {
+        let span = range.upperBound - range.lowerBound
+        guard span > 0 else { return 0 }
+        return CGFloat(min(1, max(0, (v - range.lowerBound) / span)))
+    }
+
+    private func setValue(fraction f: Double) {
+        setValue(range.lowerBound + f * (range.upperBound - range.lowerBound))
+    }
+
+    private func setValue(_ v: Double) {
+        var next = min(max(v, range.lowerBound), range.upperBound)
+        if let step = step, step > 0 {
+            next = (next / step).rounded() * step
+            next = min(max(next, range.lowerBound), range.upperBound)
+        }
+        if next != value { value = next }
+    }
+}

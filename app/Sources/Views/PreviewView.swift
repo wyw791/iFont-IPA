@@ -81,13 +81,13 @@ private struct FloatingPanelView: View {
     var body: some View {
         Group {
             if controlsExpanded {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 5) {
                     panelHeader
                     controls
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .frame(width: containerSize.width * 0.68)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .frame(width: containerSize.width * 0.64)
                 .background(glassBackground(cornerRadius: 22))
                 .transition(.scale(scale: 0.6, anchor: .bottomTrailing)
                     .combined(with: .opacity))
@@ -173,45 +173,58 @@ private struct FloatingPanelView: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .stroke(theme.line, lineWidth: 0.6)
                 )
-            sliderRow(title: "字号", value: $size, range: 14...48, step: 1,
+            sliderRow(title: "字号", value: $size, range: 10...34, step: 1,
                       buttonStep: 1, display: "\(Int(size))")
+            // CFF 与 glyf 同一 ‰ 滑杆：CFF 轮廓转 glyf 后真实外扩/内缩
             sliderRow(title: "粗细", value: $embolden,
-                      range: 0...max(0.5, provider.emboldenCap), step: 0.5,
+                      range: -provider.thinCap...max(0.5, provider.emboldenCap), step: 0.5,
                       buttonStep: 0.5, interactive: provider.weightAdjustable,
                       display: String(format: "+%.1f‰", embolden))
                 .disabled(!provider.weightAdjustable)
                 .opacity(provider.weightAdjustable ? 1 : 0.4)
-            if provider.outlineType == "CFF" && !provider.isVariable {
-                Text("CFF 轮廓字体不支持真实加粗，粗细不可调（不做描边模拟）。")
-                    .font(.caption2).foregroundStyle(theme.accent)
+            if provider.outlineType == "CFF" && !provider.isVariable
+                && provider.weightAdjustable {
+                Text("CFF 轮廓已转 glyf 真实调整粗细，所见即所得（非元数据/描边模拟）。")
+                    .font(.caption2).foregroundStyle(theme.muted)
             } else if provider.isVariable {
                 Text("可变字体：粗细走 wght 轴实例化，实时预览。")
                     .font(.caption2).foregroundStyle(theme.muted)
+            } else if provider.weightAdjustable && embolden > provider.emboldenSafeCap {
+                Text("加粗较强，部分字形孔洞可能糊死。")
+                    .font(.caption2).foregroundStyle(theme.accent)
             } else if provider.weightAdjustable {
-                Text("粗细为真实轮廓外扩，所见即所得；上限按字重/UPM 动态限制，防孔洞糊死。")
+                Text("粗细为真实轮廓外扩/内缩（负值变细），所见即所得；范围按字重/UPM 动态限制。")
                     .font(.caption2).foregroundStyle(theme.muted)
             }
-            // 行距单位为 pt，±1pt 约等于行高比 ±0.05
-            sliderRow(title: "行距", value: $lineSpacing, range: 0...30, step: 1,
+            // 行距单位为 pt，±1pt 约等于行高比 ±0.05；负值收紧行高
+            sliderRow(title: "行距", value: $lineSpacing, range: -12...24, step: 1,
                       buttonStep: 1, display: "\(Int(lineSpacing))")
         }
     }
 
     private func sliderRow(title: String, value: Binding<Double>,
-                           range: ClosedRange<Double>, step: Double,
+                           range: ClosedRange<Double>, step: Double?,
                            buttonStep: Double, interactive: Bool = true,
-                           display: String) -> some View {
+                           display: String,
+                           minusEnabled: Bool? = nil,
+                           plusEnabled: Bool? = nil,
+                           stepAction: ((Int) -> Void)? = nil,
+                           onEditingEnded: (() -> Void)? = nil) -> some View {
         HStack(spacing: 5) {
             Text(title).font(.caption).foregroundStyle(theme.text)
             StepButton(theme: theme, systemName: "minus",
-                       enabled: interactive && value.wrappedValue > range.lowerBound + 0.0001) {
-                adjust(value, by: -buttonStep, range: range, step: step)
+                       enabled: minusEnabled
+                           ?? (interactive && value.wrappedValue > range.lowerBound + 0.0001)) {
+                if let stepAction = stepAction { stepAction(-1) }
+                else { adjust(value, by: -buttonStep, range: range, step: step ?? buttonStep) }
             }
-            Slider(value: value, in: range, step: step).tint(theme.accent)
-                .controlSize(.small)
+            CompactSlider(theme: theme, value: value, range: range, step: step,
+                          onEditingEnded: onEditingEnded)
             StepButton(theme: theme, systemName: "plus",
-                       enabled: interactive && value.wrappedValue < range.upperBound - 0.0001) {
-                adjust(value, by: buttonStep, range: range, step: step)
+                       enabled: plusEnabled
+                           ?? (interactive && value.wrappedValue < range.upperBound - 0.0001)) {
+                if let stepAction = stepAction { stepAction(1) }
+                else { adjust(value, by: buttonStep, range: range, step: step ?? buttonStep) }
             }
             Text(display).font(.caption.monospacedDigit()).foregroundStyle(theme.text)
                 .frame(width: 40, alignment: .trailing)
@@ -315,12 +328,14 @@ struct PreviewView: View {
                 if embolden > cap { embolden = cap }
                 requestUpdate()
             }
+            .onChange(of: provider.thinCap) { cap in
+                if embolden < -cap { embolden = -cap }
+                requestUpdate()
+            }
         }
     }
 
-    private func syncProvider() {
-        requestUpdate()
-    }
+    private func syncProvider() { requestUpdate() }
 
     private func requestUpdate() {
         provider.update(parsed: appState.parsed,
@@ -358,13 +373,24 @@ struct PreviewView: View {
     private func header(_ entry: FontEntry) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(entry.displayName).font(.title3.bold()).foregroundStyle(theme.text)
-            Text("\(entry.family) · \(entry.subfamily) · 字重 \(entry.weightClass) · \(entry.numGlyphs) 字形 · UPM \(entry.unitsPerEm)")
+            Text(headerDetail(entry))
                 .font(.caption2).foregroundStyle(theme.muted)
             if let ps = entry.postScriptName, !ps.isEmpty {
                 Text("PostScript: \(ps)")
                     .font(.caption2).foregroundStyle(theme.muted)
             }
         }
+    }
+
+    /// 页眉详情：显示实际预览面的子家族/字重。
+    private func headerDetail(_ entry: FontEntry) -> String {
+        if let parsed = appState.parsed,
+           appState.selectedFaceIndex >= 0,
+           appState.selectedFaceIndex < parsed.faces.count {
+            let face = parsed.faces[appState.selectedFaceIndex]
+            return "\(face.family) · \(face.subfamily) · 字重 \(face.weightClass) · \(face.numGlyphs) 字形 · UPM \(face.unitsPerEm)"
+        }
+        return "\(entry.family) · \(entry.subfamily) · 字重 \(entry.weightClass) · \(entry.numGlyphs) 字形 · UPM \(entry.unitsPerEm)"
     }
 
     /// 当前预览字体缩放到指定字号；尚未就绪时回退系统字体。

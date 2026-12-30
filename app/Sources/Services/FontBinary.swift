@@ -165,6 +165,12 @@ struct FontFace {
     var weightClass: Int = 400
     var isBoldFlag: Bool = false
     var outlineType: String = "other"   // glyf / CFF / other
+    var isCFF2: Bool = false            // CFF2 可变轮廓（不支持转 glyf）
+
+    /// 粗细可真实调整：glyf 轮廓外扩/内缩，或 CFF 转 glyf 后同一管线。
+    var weightAdjustableOutline: Bool {
+        outlineType == "glyf" || (outlineType == "CFF" && !isCFF2)
+    }
     var isVariable: Bool = false
     var axes: [VariationAxis] = []
     var hasColorGlyphs: Bool = false
@@ -174,10 +180,10 @@ struct FontFace {
 
     var wghtAxis: VariationAxis? { axes.first { $0.tag == "wght" } }
 
-    /// 粗细滑杆动态上限（em 千分比）。样本字体（字重 400、UPM 256 的粗圆体）
-    /// 实测安全上限约 +16~+20‰，+36‰ 起孔洞糊死；已粗的字体上限更低。
-    var emboldenCapPermille: Double {
-        if outlineType != "glyf" && !isVariable { return 0 }
+    /// 加粗安全值（em 千分比）：超过后孔洞可能糊死，界面提示但不禁用。
+    /// 样本字体（字重 400、UPM 256 的粗圆体）实测安全上限约 +16~+20‰。
+    var emboldenSafeCapPermille: Double {
+        if !weightAdjustableOutline && !isVariable { return 0 }
         var cap: Double
         switch weightClass {
         case 800...: cap = 10
@@ -187,11 +193,48 @@ struct FontFace {
         default: cap = 24
         }
         if unitsPerEm < 512 { cap = min(cap, 18) }
-        if isVariable, let axis = wghtAxis {
-            // 可变字体上限由 wght 轴范围决定（每 20‰ ≈ +400 字重）
-            let headroom = (axis.maxValue - axis.defaultValue) / 20.0
-            cap = max(0, min(30, headroom))
+        return cap
+    }
+
+    /// 粗细滑杆动态上限（em 千分比）：在安全值基础上整体放宽约 1.6 倍，
+    /// 给用户更大调节空间；超过安全值由界面提示风险，不硬禁用。
+    var emboldenCapPermille: Double {
+        if !weightAdjustableOutline && !isVariable { return 0 }
+        var cap: Double
+        switch weightClass {
+        case 800...: cap = 16
+        case 700...: cap = 20
+        case 600...: cap = 26
+        case 500...: cap = 32
+        default: cap = 36
         }
+        if unitsPerEm < 512 { cap = min(cap, 28) }
+        if isVariable, let axis = wghtAxis {
+            // 可变字体上限由 wght 轴范围决定（每 12.5‰ ≈ +400 字重，映射同步放大）
+            let headroom = (axis.maxValue - axis.defaultValue) / 12.5
+            cap = max(0, min(48, headroom))
+        }
+        return cap
+    }
+
+    /// 变细下限幅度（em 千分比，正数表示可内缩多少）。
+    /// 轮廓内缩与加粗同一管线（负偏移）；越细的字体笔画越薄、
+    /// 内缩越容易自交崩坏，故按字重动态限制，最大 16‰；
+    /// 单轮廓包围盒 35% 钳制与面积回退保留防崩。
+    var thinCapPermille: Double {
+        if !weightAdjustableOutline && !isVariable { return 0 }
+        if isVariable, let axis = wghtAxis {
+            return max(0, min(16, (axis.defaultValue - axis.minValue) / 12.5))
+        }
+        var cap: Double
+        switch weightClass {
+        case ..<300: cap = 8
+        case ..<400: cap = 10
+        case ..<500: cap = 12
+        case ..<600: cap = 14
+        default: cap = 16
+        }
+        if unitsPerEm < 512 { cap = min(cap, 12) }
         return cap
     }
 }
@@ -275,6 +318,7 @@ enum FontBinary {
         }
         face.outlineType = face.tables["glyf"] != nil ? "glyf"
             : (face.tables["CFF "] != nil || face.tables["CFF2"] != nil ? "CFF" : "other")
+        face.isCFF2 = face.tables["CFF "] == nil && face.tables["CFF2"] != nil
         face.hasColorGlyphs = face.tables["COLR"] != nil
         face.isVariable = face.tables["fvar"] != nil
         if let fvar = face.tables["fvar"] {
@@ -572,7 +616,11 @@ extension FontBinary {
         return .simple(points: points, endPts: endPts)
     }
 
-    /// 沿角度平分线外扩轮廓点（与 embolden.py embolden_coords 完全一致）。
+    /// 沿角度平分线偏移轮廓点（与 embolden.py embolden_coords 一致）：
+    /// strength>0 外扩加粗，strength<0 内缩变细，同一管线。
+    /// 内缩安全钳制：单轮廓内缩量不超过其包围盒短边的 35%
+    /// （细笔画轮廓短边≈笔画宽，防两侧交叉）；偏移后轮廓面积
+    /// 符号翻转或塌缩到不足原面积 10% 时整轮廓回退原样，不崩坏。
     static func emboldenPoints(_ points: [GlyphPoint], endPts: [Int],
                                strength: Double) -> [GlyphPoint] {
         var out = points
@@ -581,14 +629,24 @@ extension FontBinary {
             let n = end - start + 1
             if n >= 3 && strength != 0 {
                 var area = 0.0
+                var minX = Double.greatestFiniteMagnitude, maxX = -Double.greatestFiniteMagnitude
+                var minY = Double.greatestFiniteMagnitude, maxY = -Double.greatestFiniteMagnitude
                 for i in 0..<n {
                     let a = points[start + i]
                     let b = points[start + (i + 1) % n]
                     area += a.x * b.y - b.x * a.y
+                    minX = min(minX, a.x); maxX = max(maxX, a.x)
+                    minY = min(minY, a.y); maxY = max(maxY, a.y)
                 }
                 area /= 2
                 // glyf 外轮廓顺时针（area<0），外法线取左法线；孔洞反之
                 let sign = area < 0 ? 1.0 : -1.0
+                var effStrength = strength
+                if strength < 0 {
+                    let shortSide = min(maxX - minX, maxY - minY)
+                    effStrength = -min(-strength, shortSide * 0.35)
+                }
+                var contour = Array(points[start...end])
                 for i in 0..<n {
                     let prev = points[start + (i - 1 + n) % n]
                     let cur = points[start + i]
@@ -607,10 +665,25 @@ extension FontBinary {
                     let bl = (bx * bx + by * by).squareRoot()
                     if bl < 1e-6 { continue }
                     let cosHalf = max(0.35, bl / Double(normals.count))
-                    let dist = min(strength / cosHalf, strength * 2.5)
-                    out[start + i] = GlyphPoint(x: cur.x + bx / bl * dist,
-                                                y: cur.y + by / bl * dist,
-                                                onCurve: cur.onCurve)
+                    // 符号感知钳制：负强度时 min() 会反向放大位移，必须按幅度钳
+                    let magnitude = min(abs(effStrength) / cosHalf, abs(effStrength) * 2.5)
+                    let dist = effStrength < 0 ? -magnitude : magnitude
+                    contour[i] = GlyphPoint(x: cur.x + bx / bl * dist,
+                                            y: cur.y + by / bl * dist,
+                                            onCurve: cur.onCurve)
+                }
+                // 内缩后校验：面积符号翻转或塌缩则回退原轮廓
+                var newArea = 0.0
+                for i in 0..<n {
+                    let a = contour[i]
+                    let b = contour[(i + 1) % n]
+                    newArea += a.x * b.y - b.x * a.y
+                }
+                newArea /= 2
+                let collapsed = strength < 0
+                    && (newArea * area <= 0 || abs(newArea) < abs(area) * 0.1)
+                if !collapsed {
+                    for i in 0..<n { out[start + i] = contour[i] }
                 }
             }
             start = end + 1
@@ -619,6 +692,7 @@ extension FontBinary {
     }
 
     /// 把简单字形编码回 glyf 字节（丢弃 hinting 指令，加粗后指令已不适用）。
+    /// 使用 short/same/repeat 紧凑标志编码，CFF 转 glyf 的大字形集体积可控。
     static func encodeSimpleGlyph(points: [GlyphPoint], endPts: [Int]) -> Data {
         var data = Data()
         let xs = points.map { Int($0.x.rounded()) }
@@ -630,11 +704,57 @@ extension FontBinary {
         data.appendI16BE(ys.max() ?? 0)
         for end in endPts { data.appendU16BE(end) }
         data.appendU16BE(0)  // instructionLength
-        for p in points { data.append(p.onCurve ? 1 : 0) }
-        var prevX = 0
-        for v in xs { data.appendI16BE(v - prevX); prevX = v }
-        var prevY = 0
-        for v in ys { data.appendI16BE(v - prevY); prevY = v }
+        // 每点标志与 x/y 增量编码
+        var flags: [UInt8] = []
+        var xBytes = Data()
+        var yBytes = Data()
+        var prevX = 0, prevY = 0
+        for (i, p) in points.enumerated() {
+            var flag: UInt8 = p.onCurve ? 0x01 : 0
+            let dx = xs[i] - prevX; prevX = xs[i]
+            let dy = ys[i] - prevY; prevY = ys[i]
+            if dx == 0 {
+                flag |= 0x10                       // x-same
+            } else if dx > 0 && dx <= 255 {
+                flag |= 0x02 | 0x10                // x-short, positive
+                xBytes.append(UInt8(dx))
+            } else if dx < 0 && dx >= -255 {
+                flag |= 0x02                       // x-short, negative
+                xBytes.append(UInt8(-dx))
+            } else {
+                xBytes.appendI16BE(dx)
+            }
+            if dy == 0 {
+                flag |= 0x20                       // y-same
+            } else if dy > 0 && dy <= 255 {
+                flag |= 0x04 | 0x20                // y-short, positive
+                yBytes.append(UInt8(dy))
+            } else if dy < 0 && dy >= -255 {
+                flag |= 0x04                       // y-short, negative
+                yBytes.append(UInt8(-dy))
+            } else {
+                yBytes.appendI16BE(dy)
+            }
+            flags.append(flag)
+        }
+        // repeat 压缩连续相同标志
+        var i = 0
+        while i < flags.count {
+            var run = 1
+            while i + run < flags.count && flags[i + run] == flags[i] && run < 256 {
+                run += 1
+            }
+            if run > 1 {
+                data.append(flags[i] | 0x08)
+                data.append(UInt8(run - 1))
+                i += run
+            } else {
+                data.append(flags[i])
+                i += 1
+            }
+        }
+        data.append(xBytes)
+        data.append(yBytes)
         while data.count % 4 != 0 { data.append(0) }
         return data
     }
