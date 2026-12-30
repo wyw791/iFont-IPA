@@ -273,6 +273,22 @@ struct ConvertView: View {
         .background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
     }
 
+    // MARK: 替换指引
+
+    private var replaceGuide: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("替换全局字体指引", systemImage: "textformat")
+                .font(.subheadline.bold()).foregroundStyle(theme.text)
+            Text("iOS 16（多巴胺隐根）：1. 点上方「保存到文件」存好 PingFang.ttc；2. 在多巴胺里挂载字体目录；3. 用 Filza 打开挂载目录（jbroot 下的 mnt/System/Library/Fonts/LanguageSupport），先把原 PingFang.ttc 改名备份，再把新文件复制进去覆盖；4. 注销或重启用户空间生效。恢复时把备份改回原名即可。")
+                .font(.caption).foregroundStyle(theme.muted)
+            Text("iOS 27（未越狱）：兼容层选 iOS 18–27 转换出 PingFangUI.ttc，保存到文件后打开「全局字体」导入该文件，点替换即可。")
+                .font(.caption).foregroundStyle(theme.muted)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
+    }
+
     // MARK: 转换输出
 
     private var outputSection: some View {
@@ -329,8 +345,7 @@ struct ConvertView: View {
                 .background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
             }
 
-            Text("iOS 27 无巨魔时：证书版转换导出后，用 Facet 替换。")
-                .font(.caption).foregroundStyle(theme.muted)
+            replaceGuide
         }
         .fileExporter(isPresented: $showExporter,
                       document: appState.lastResultURL.flatMap { try? Data(contentsOf: $0) }.map { ExportDocument(data: $0) },
