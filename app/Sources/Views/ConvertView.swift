@@ -283,6 +283,11 @@ struct ConvertView: View {
                 .font(.caption).foregroundStyle(theme.muted)
             Text("iOS 27（未越狱）：兼容层选 iOS 18–27 转换出 PingFangUI.ttc，保存到文件后打开「全局字体」导入该文件，点替换即可。")
                 .font(.caption).foregroundStyle(theme.muted)
+            Divider()
+            Label("系统字体文件对照", systemImage: "list.bullet.rectangle")
+                .font(.subheadline.bold()).foregroundStyle(theme.text)
+            Text("PingFang.ttc — 中文全局字体（iOS 9–17，换中文就换它）\nPingFangUI.ttc — 中文全局字体（iOS 18 起）\nSFUI / SFPro — 英文与数字界面字体\nSFCompact — 英文紧凑字体（手表/小控件）\nNewYork — 英文衬线字体（图书/新闻标题）\nAppleColorEmoji-160px.ttc — 表情 Emoji\nADTNumeric.ttc — 锁屏时钟大数字\nHelveticaNeue / Avenir / Futura 等 — 内置英文装饰字体，一般不用动\nHiragino / YuGothic 等 — 日文；AppleSDGothicNeo — 韩文\n只换中文全局字体时，只替换 PingFang（或 PingFangUI）一个文件即可，其它不要动。")
+                .font(.caption).foregroundStyle(theme.muted)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
