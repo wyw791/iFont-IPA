@@ -13,37 +13,42 @@ private struct StepButton: View {
     @State private var repeatTask: Task<Void, Never>?
 
     var body: some View {
-        Image(systemName: systemName)
-            .font(.system(size: 11, weight: .bold))
-            .frame(width: 24, height: 24)
-            .background(.white.opacity(pressed ? 0.55 : 0.35), in: Circle())
-            .overlay(Circle().stroke(.white.opacity(0.6), lineWidth: 0.6))
-            .opacity(enabled ? 1 : 0.3)
-            .contentShape(Circle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        guard enabled, !pressed else { return }
-                        pressed = true
-                        action()
-                        startRepeat()
-                    }
-                    .onEnded { _ in
-                        pressed = false
-                        repeatTask?.cancel()
-                        repeatTask = nil
-                    }
-            )
-            .onDisappear {
+        Button {
+            guard enabled else { return }
+            action()
+        } label: {
+            Image(systemName: systemName)
+                .font(.system(size: 11, weight: .bold))
+                .frame(width: 24, height: 24)
+                .background(.white.opacity(pressed ? 0.55 : 0.35), in: Circle())
+                .overlay(Circle().stroke(.white.opacity(0.6), lineWidth: 0.6))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .opacity(enabled ? 1 : 0.3)
+        .disabled(!enabled)
+        // 长按连续步进：按住约 0.45 秒后连发，松手停止
+        .onLongPressGesture(minimumDuration: 0.45, pressing: { isPressing in
+            pressed = isPressing
+            if isPressing {
+                guard enabled else { return }
+                startRepeat()
+            } else {
                 repeatTask?.cancel()
                 repeatTask = nil
             }
-            .accessibilityLabel(systemName == "plus" ? "增加" : "减少")
+        }, perform: {})
+        .onDisappear {
+            repeatTask?.cancel()
+            repeatTask = nil
+        }
+        .accessibilityLabel(systemName == "plus" ? "增加" : "减少")
     }
 
     private func startRepeat() {
         repeatTask?.cancel()
         repeatTask = Task { @MainActor in
+            // pressing 回调在按下瞬间触发，先等满长按时长再连发
             try? await Task.sleep(nanoseconds: 450_000_000)
             while !Task.isCancelled {
                 action()
@@ -55,12 +60,10 @@ private struct StepButton: View {
 
 /// 液态玻璃悬浮调节面板（独立子视图）。
 ///
-/// 拖动偏移/拖动状态只存在本视图内：拖动时每帧更新的只是
-/// panelDragTranslation，不会使父视图 PreviewView 的 body 重建，
-/// 因此六张大截图卡片不会跟着每帧重渲染。@AppStorage 只在松手
-/// onEnded 时写一次，拖动中不落盘。位移只走 .offset，不触发布局；
-/// 无 scale/阴影动画跟手。拖动用把手行上的直接 DragGesture，
-/// 不用长按组合手势（在 ScrollView 内易冻住滚动与手势系统）。
+/// 彻底取消拖动：悬浮拖动手势在真机上会冻住页面，故不再有任何
+/// 把手/圆钮拖动手势、位置偏移与位置持久化。默认只在右下角显示
+/// 一个 52pt 小玻璃圆钮，几乎不遮挡预览；点圆钮展开调节面板
+/// （锚定右下角），点右上角折叠按钮或滚动截图自动折叠回圆钮。
 private struct FloatingPanelView: View {
     @Binding var text: String
     @Binding var size: Double
@@ -71,46 +74,45 @@ private struct FloatingPanelView: View {
     /// 展开状态由父视图持有：页面滚动时父视图将其置 false 自动折叠成圆钮，
     /// 减少遮挡预览区。状态变化只触发一次重建，不随滚动逐帧变化。
     @Binding var controlsExpanded: Bool
-    /// 悬浮面板位置（相对右下角停靠点的偏移，默认 0 即右下角），
-    /// 持久化保存，仅松手时写。换新键名使旧版居中偏移不带入。
-    @AppStorage("previewPanelOffsetX2") private var panelOffsetX: Double = 0
-    @AppStorage("previewPanelOffsetY2") private var panelOffsetY: Double = 0
-    @State private var panelDragTranslation: CGSize = .zero
-    @State private var panelDragging = false
-    @State private var haptic = UIImpactFeedbackGenerator(style: .medium)
 
-
-    /// 展开为玻璃调节卡，折叠为小玻璃圆钮。
-    /// 直接拖动只挂在顶部把手行（折叠时挂在圆钮）上，面板其余区域
-    /// 不挂拖动手势，滑杆/输入框/折叠按钮完全自由，不被手势抢占。
     var body: some View {
         Group {
             if controlsExpanded {
                 VStack(alignment: .leading, spacing: 6) {
-                    panelHandle
+                    panelHeader
                     controls
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .frame(width: containerSize.width * 0.68)
                 .background(glassBackground(cornerRadius: 22))
+                .transition(.scale(scale: 0.6, anchor: .bottomTrailing)
+                    .combined(with: .opacity))
             } else {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 22, weight: .semibold))
-                    .frame(width: 58, height: 58)
-                    .background(glassBackground(cornerRadius: 29))
-                    .contentShape(Circle())
-                    .highPriorityGesture(orbDragGesture)
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                        controlsExpanded = true
+                    }
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 20, weight: .semibold))
+                        .frame(width: 52, height: 52)
+                        .background(glassBackground(cornerRadius: 26))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .transition(.scale(scale: 0.6, anchor: .bottomTrailing)
+                    .combined(with: .opacity))
+                .accessibilityLabel("展开调整")
             }
         }
         .shadow(color: .black.opacity(0.20), radius: 18, x: 0, y: 10)
-        // 默认停靠右下角（距右/下边缘 14），不压截图中心
-        .offset(x: -14 + CGFloat(panelOffsetX) + panelDragTranslation.width,
-                y: -14 + CGFloat(panelOffsetY) + panelDragTranslation.height)
+        // 固定锚定右下角（距右/下边缘 14），无拖动、无偏移
+        .padding(.trailing, 14)
+        .padding(.bottom, 14)
     }
 
-    /// 液态玻璃质感：半透明渐变底色 + 高光描边，无实时模糊——
-    /// 毛玻璃在六张大图上移动时每帧实时模糊重绘很贵，是拖动卡顿来源之一；
+    /// 液态玻璃质感：半透明渐变底色 + 高光描边，无实时模糊；
     /// systemBackground 底色自动适配深色模式。
     private func glassBackground(cornerRadius: CGFloat) -> some View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -131,22 +133,13 @@ private struct FloatingPanelView: View {
             )
     }
 
-    /// 面板顶部把手行：左侧胶囊+标题区域是唯一可直接拖动的区域
-    /// （触摸区高度 32、矩形 contentShape），右侧折叠按钮在手势区外、完全自由。
-    private var panelHandle: some View {
+    /// 面板顶部行：标题 + 右上角折叠按钮（无拖动把手）。
+    private var panelHeader: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 8) {
-                Capsule()
-                    .fill(Color.primary.opacity(0.28))
-                    .frame(width: 30, height: 4)
-                Text("调整 · 按住拖动")
-                    .font(.caption2.bold())
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-            }
-            .frame(maxWidth: .infinity, minHeight: 32)
-            .contentShape(Rectangle())
-            .highPriorityGesture(panelDragGesture)
+            Text("调整")
+                .font(.caption2.bold())
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 0)
             Button {
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                     controlsExpanded = false
@@ -159,61 +152,8 @@ private struct FloatingPanelView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("折叠调整")
         }
-    }
-
-    /// 把手行直接拖动：按住把手即可拖，震动在拖动开始触发一次。
-    /// 只挂把手行，不挂面板整体，滑杆/输入框触摸不受影响。
-    /// highPriorityGesture 确保在 ScrollView 内拖把手时不被页面滚动抢走。
-    private var panelDragGesture: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                if !panelDragging {
-                    panelDragging = true
-                    haptic.impactOccurred()
-                }
-                panelDragTranslation = value.translation
-            }
-            .onEnded { value in
-                commitDrag(translation: value.translation)
-            }
-    }
-
-    /// 折叠圆钮：直接拖动 + 点按展开，用位移阈值区分——
-    /// 松手时总位移 < 6 视为点按展开，否则按拖动落位。
-    private var orbDragGesture: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { value in
-                panelDragTranslation = value.translation
-                if !panelDragging,
-                   hypot(value.translation.width, value.translation.height) >= 6 {
-                    panelDragging = true
-                    haptic.impactOccurred()
-                }
-            }
-            .onEnded { value in
-                if hypot(value.translation.width, value.translation.height) < 6 {
-                    panelDragTranslation = .zero
-                    panelDragging = false
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                        controlsExpanded = true
-                    }
-                } else {
-                    commitDrag(translation: value.translation)
-                }
-            }
-    }
-
-    /// 松手落位：钳制在屏幕范围内，@AppStorage 只在此处写一次。
-    private func commitDrag(translation: CGSize) {
-        // 右下角锚点：向右最多回到停靠位（0），向左不越过左边缘
-        let panelWidth = controlsExpanded ? containerSize.width * 0.68 : 58
-        let maxLeft = max(0, containerSize.width - panelWidth - 28)
-        panelOffsetX = min(max(panelOffsetX + Double(translation.width), -Double(maxLeft)), 0)
-        panelOffsetY = min(max(panelOffsetY + Double(translation.height),
-                               -Double(max(0, containerSize.height - 240))), 10)
-        panelDragTranslation = .zero
-        panelDragging = false
     }
 
     private var controls: some View {
@@ -292,7 +232,7 @@ struct PreviewView: View {
     @State private var size: Double = 21
     @State private var embolden: Double = 0      // ‰，真实轮廓加粗
     @State private var lineSpacing: Double = 6   // pt，多行行距
-    @State private var panelExpanded = true      // 滚动截图时自动折叠，减少遮挡
+    @State private var panelExpanded = false     // 默认只显示右下角小圆钮，几乎不遮挡预览
 
     /// 所有截图展示的字符集合，保证加粗子集全覆盖。
     private var allPreviewText: String {
@@ -330,11 +270,11 @@ struct PreviewView: View {
                         }
                         .padding(.top, 8)
                         // 底部留白，避免最后一张截图被悬浮面板挡住看不全
-                        .padding(.bottom, 150)
+                        .padding(.bottom, 90)
                     }
                     // 滚动截图时自动折叠面板成小圆钮，减少遮挡预览区；
                     // simultaneous 与页面滚动共存，手势只挂 ScrollView，
-                    // 面板把手是其同级覆盖层上的 highPriority 手势，不冲突。
+                    // 面板是同级覆盖层上的普通按钮，不冲突；仅展开时触发一次折叠。
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 20)
                             .onChanged { _ in
