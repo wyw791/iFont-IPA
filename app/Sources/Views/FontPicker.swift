@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// 导入类型：字体文件 + zip 字体包 + 文件夹（合并 FontLens 导入能力）。
@@ -18,16 +19,57 @@ enum FontFileTypes {
 
 extension View {
     /// 挂载字体文件选择器，选中后导入字体库。
+    /// 弃用 SwiftUI fileImporter（证书版沙盒下选文件点「打开」无回调），
+    /// 改 UIKit UIDocumentPickerViewController + asCopy：系统把选中文件
+    /// 拷贝进 App 沙盒再回调，绕开 security-scoped 授权问题。
     func fontImporter(isPresented: Binding<Bool>, appState: AppState) -> some View {
-        fileImporter(isPresented: isPresented,
-                     allowedContentTypes: FontFileTypes.all,
-                     allowsMultipleSelection: true) { result in
-            switch result {
-            case .success(let urls):
-                appState.importFiles(urls)
-            case .failure(let error):
-                appState.errorMessage = "选择文件失败：\(error.localizedDescription)"
-            }
+        sheet(isPresented: isPresented) {
+            FontDocumentPicker(
+                onPick: { urls in
+                    isPresented.wrappedValue = false
+                    appState.importFiles(urls, fromPickerCopy: true)
+                },
+                onCancel: {
+                    isPresented.wrappedValue = false
+                    appState.noteImportCancelled()
+                })
+                .ignoresSafeArea()
+        }
+    }
+}
+
+/// UIDocumentPickerViewController 的 SwiftUI 包装（asCopy 模式）。
+struct FontDocumentPicker: UIViewControllerRepresentable {
+    var onPick: ([URL]) -> Void
+    var onCancel: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(
+            forOpeningContentTypes: FontFileTypes.all, asCopy: true)
+        picker.allowsMultipleSelection = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ controller: UIDocumentPickerViewController,
+                                context: Context) {
+        context.coordinator.parent = self
+    }
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        var parent: FontDocumentPicker
+        init(_ parent: FontDocumentPicker) { self.parent = parent }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController,
+                            didPickDocumentsAt urls: [URL]) {
+            // asCopy：urls 已是沙盒内副本，可直接走导入管线。
+            parent.onPick(urls)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            parent.onCancel()
         }
     }
 }

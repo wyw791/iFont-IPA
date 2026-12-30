@@ -93,6 +93,20 @@ struct LibraryView: View {
                                 .font(.footnote).foregroundStyle(theme.muted)
                         }
                     }
+                    if !appState.importLog.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("导入诊断（最近一次）")
+                                .font(.caption2.bold()).foregroundStyle(theme.muted)
+                            Text(appState.importLog)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(theme.muted)
+                                .textSelection(.enabled)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(theme.surface,
+                                    in: RoundedRectangle(cornerRadius: 12))
+                    }
                 }
                 .padding(16)
             }

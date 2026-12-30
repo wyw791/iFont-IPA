@@ -103,6 +103,9 @@ final class AppState: ObservableObject {
     /// 导入阶段文案（拷贝中/等待 iCloud 下载/解析中），导入卡实时显示，
     /// 避免证书版沙盒下选完文件看起来毫无反应。
     @Published var importStage: String = ""
+    /// 最近一次导入事件日志（选中/拷贝/解析/错误），字体库页底部小字显示，
+    /// 方便截图反馈定位证书版导入问题。
+    @Published var importLog: String = ""
     /// parsed 每次更新递增，预览/转换页据此刷新（parsed 本身非 @Published）。
     @Published var parsedVersion: Int = 0
     /// 外部打开的图片（onOpenURL 分发到识字体页消费）。
@@ -236,15 +239,22 @@ final class AppState: ObservableObject {
     /// stopAccessing；之后解析管线只用临时副本，不再依赖授权。
     /// 旧实现把授权开启放进与解析/转换共用的串行队列，队列忙时
     /// 选完文件长时间毫无反应，授权也可能在等待中失效导致读取失败。
-    /// 必须在主线程调用（fileImporter / onOpenURL 回调均为之）。
-    func importFiles(_ urls: [URL]) {
+    /// 必须在主线程调用（文档选择器 delegate / onOpenURL 回调均为之）。
+    /// fromPickerCopy=true 时 urls 是 UIDocumentPicker asCopy 给的沙盒内
+    /// 副本，跳过 security-scoped 授权；onOpenURL 路径仍走授权逻辑。
+    func importFiles(_ urls: [URL], fromPickerCopy: Bool = false) {
         guard !urls.isEmpty else {
+            logImport("选中 0 个文件（回调为空）")
             errorMessage = "没有选中任何文件，请重新选择字体文件或 zip 字体包"
             return
         }
-        // 立即开启安全域授权（回调当下、主线程），所有权移交后台拷贝。
+        logImport("选中 \(urls.count) 个文件："
+                  + urls.map { $0.lastPathComponent }.joined(separator: "、")
+                  + (fromPickerCopy ? "（asCopy 沙盒副本）" : "（外部打开）"))
+        // 立即开启安全域授权（回调当下、主线程），所有权移交后台拷贝；
+        // asCopy 副本已在沙盒内，无需授权。
         let granted: [(url: URL, scoped: Bool)] = urls.map {
-            ($0, $0.startAccessingSecurityScopedResource())
+            ($0, fromPickerCopy ? false : $0.startAccessingSecurityScopedResource())
         }
         isImporting = true
         importMessage = nil
@@ -291,8 +301,10 @@ final class AppState: ObservableObject {
                 if item.scoped { url.stopAccessingSecurityScopedResource() }
                 if let copyError = copyError {
                     seen.append(name + "(拷贝失败：\(copyError))")
+                    self.logImport("拷贝失败：\(name) — \(copyError)")
                     continue
                 }
+                self.logImport("拷贝完成，开始解析：\(name)")
                 self.setImportStage("解析中：\(name)")
                 var isDir: ObjCBool = false
                 if FileManager.default.fileExists(atPath: dest.path,
@@ -345,6 +357,7 @@ final class AppState: ObservableObject {
                     self.entries.insert(contentsOf: newEntries, at: 0)
                     self.saveIndex()
                     self.importMessage = "已导入 \(newEntries.count) 个字体面"
+                    self.logImport("导入成功：\(newEntries.count) 个字体面")
                     // 选中第一个新文件的主面（跳过 TTC 隐藏面）
                     let first = newEntries.first {
                         $0.fileName == firstFileName
@@ -372,6 +385,7 @@ final class AppState: ObservableObject {
                         "没有导入到字体。看到的文件: \(list)。支持 ttf/otf/ttc 及 zip 包（rar/7z 请先解压或转 zip）；iCloud 文件请先在「文件」App 里下载完成再导入"
                     self.importMessage = message
                     self.errorMessage = message
+                    self.logImport("导入失败：\(message)")
                 }
             }
         }
@@ -379,6 +393,27 @@ final class AppState: ObservableObject {
 
     private func setImportStage(_ stage: String) {
         DispatchQueue.main.async { self.importStage = stage }
+    }
+
+    /// 追加一条导入诊断日志（带时间，最多保留最近 12 行）。
+    func logImport(_ line: String) {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm:ss"
+        let stamped = "[\(fmt.string(from: Date()))] \(line)"
+        let append = { [weak self] in
+            guard let self = self else { return }
+            var lines = self.importLog.isEmpty
+                ? [] : self.importLog.components(separatedBy: "\n")
+            lines.append(stamped)
+            self.importLog = lines.suffix(12).joined(separator: "\n")
+        }
+        if Thread.isMainThread { append() }
+        else { DispatchQueue.main.async(execute: append) }
+    }
+
+    /// 用户在文档选择器里取消：只记日志，不弹提示、不卡状态。
+    func noteImportCancelled() {
+        logImport("用户取消选择")
     }
 
     /// NSFileCoordinator 协调读取拷贝；协调失败时回退直接拷贝。
