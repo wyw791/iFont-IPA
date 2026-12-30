@@ -89,6 +89,6 @@ final class PreviewEngine: ObservableObject {
 
     /// 缩放到指定字号（保留变体属性）。
     static func scaled(_ font: CTFont, size: CGFloat) -> CTFont {
-        CTFontCreateCopyWithSize(font, size, nil, nil)
+        CTFontCreateCopyWithAttributes(font, size, nil, nil)
     }
 }
