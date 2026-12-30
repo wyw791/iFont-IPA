@@ -2,6 +2,57 @@ import SwiftUI
 import CoreText
 import UIKit
 
+/// 滑杆两端的加减按钮：玻璃小圆钮，点按步进一次，
+/// 长按约 0.45 秒后连续步进，松手停止；到达上下限时禁用变灰。
+@MainActor
+private struct StepButton: View {
+    let systemName: String
+    let enabled: Bool
+    let action: () -> Void
+    @State private var pressed = false
+    @State private var repeatTask: Task<Void, Never>?
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.system(size: 11, weight: .bold))
+            .frame(width: 24, height: 24)
+            .background(.white.opacity(pressed ? 0.55 : 0.35), in: Circle())
+            .overlay(Circle().stroke(.white.opacity(0.6), lineWidth: 0.6))
+            .opacity(enabled ? 1 : 0.3)
+            .contentShape(Circle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        guard enabled, !pressed else { return }
+                        pressed = true
+                        action()
+                        startRepeat()
+                    }
+                    .onEnded { _ in
+                        pressed = false
+                        repeatTask?.cancel()
+                        repeatTask = nil
+                    }
+            )
+            .onDisappear {
+                repeatTask?.cancel()
+                repeatTask = nil
+            }
+            .accessibilityLabel(systemName == "plus" ? "增加" : "减少")
+    }
+
+    private func startRepeat() {
+        repeatTask?.cancel()
+        repeatTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            while !Task.isCancelled {
+                action()
+                try? await Task.sleep(nanoseconds: 80_000_000)
+            }
+        }
+    }
+}
+
 struct PreviewView: View {
     @EnvironmentObject var store: FontStore
     @StateObject private var provider = PreviewFontProvider()
@@ -53,7 +104,7 @@ struct PreviewView: View {
                         }
                         .padding(.top, 8)
                         // 底部留白，避免最后一张截图被悬浮面板挡住看不全
-                        .padding(.bottom, 260)
+                        .padding(.bottom, 150)
                     }
                     // 液态玻璃悬浮调节面板：浮在截图上方，不挤压预览布局
                     if store.selected != nil {
@@ -79,17 +130,19 @@ struct PreviewView: View {
     // MARK: 液态玻璃悬浮调节面板
 
     /// 悬浮面板：展开为玻璃调节卡，折叠为小玻璃圆钮。
-    /// 单指长按（0.35 秒）后可自由拖动，松手停在该处；普通触摸滑杆不受影响。
+    /// 长按拖动只挂在顶部把手行（折叠时挂在圆钮）上，面板其余区域
+    /// 不挂拖动手势，滑杆/输入框/折叠按钮完全自由，不被手势抢占。
     private func floatingPanel(containerSize: CGSize) -> some View {
         Group {
             if controlsExpanded {
-                VStack(alignment: .leading, spacing: 10) {
-                    panelHandle
+                VStack(alignment: .leading, spacing: 6) {
+                    panelHandle(containerSize: containerSize)
                     controls
                 }
-                .padding(16)
-                .frame(width: min(containerSize.width - 24, 430))
-                .background(glassBackground(cornerRadius: 28))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(width: containerSize.width * 0.72)
+                .background(glassBackground(cornerRadius: 22))
             } else {
                 Image(systemName: "slider.horizontal.3")
                     .font(.system(size: 22, weight: .semibold))
@@ -103,6 +156,7 @@ struct PreviewView: View {
                             controlsExpanded = true
                         }
                     }
+                    .gesture(panelDragGesture(containerSize: containerSize))
             }
         }
         .scaleEffect(panelDragging ? 1.03 : 1.0)
@@ -110,7 +164,6 @@ struct PreviewView: View {
                 radius: panelDragging ? 26 : 18, x: 0, y: 10)
         .offset(x: CGFloat(panelOffsetX) + panelDragTranslation.width,
                 y: -14 + CGFloat(panelOffsetY) + panelDragTranslation.height)
-        .gesture(panelDragGesture(containerSize: containerSize))
         .animation(.spring(response: 0.3, dampingFraction: 0.85), value: panelDragging)
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: controlsExpanded)
     }
@@ -132,31 +185,39 @@ struct PreviewView: View {
             )
     }
 
-    /// 面板顶部把手行：提示可长按拖动，右侧折叠按钮。
-    private var panelHandle: some View {
+    /// 面板顶部把手行：左侧胶囊+标题区域是唯一可长按拖动的区域
+    /// （触摸区高度 28、矩形 contentShape），右侧折叠按钮在手势区外、完全自由。
+    private func panelHandle(containerSize: CGSize) -> some View {
         HStack(spacing: 8) {
-            Capsule()
-                .fill(Color.primary.opacity(0.28))
-                .frame(width: 42, height: 5)
-            Text("调整 · 长按拖动")
-                .font(.caption.bold())
-                .foregroundStyle(.secondary)
-            Spacer()
+            HStack(spacing: 8) {
+                Capsule()
+                    .fill(Color.primary.opacity(0.28))
+                    .frame(width: 30, height: 4)
+                Text("调整 · 长按拖动")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, minHeight: 28)
+            .contentShape(Rectangle())
+            .gesture(panelDragGesture(containerSize: containerSize))
             Button {
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                     controlsExpanded = false
                 }
             } label: {
                 Image(systemName: "chevron.down.circle.fill")
-                    .font(.system(size: 22))
+                    .font(.system(size: 17))
                     .foregroundStyle(.secondary)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
-        .contentShape(Rectangle())
     }
 
-    /// 长按后才激活的拖动手势：普通触摸/滑杆拖动/页面滚动不触发移动。
+    /// 长按后才激活的拖动手势。只挂在把手行与折叠圆钮上，
+    /// 不挂面板整体，避免 sequenced 手势抢占滑杆/输入框的触摸。
     private func panelDragGesture(containerSize: CGSize) -> some Gesture {
         LongPressGesture(minimumDuration: 0.35)
             .sequenced(before: DragGesture(minimumDistance: 0))
@@ -207,7 +268,7 @@ struct PreviewView: View {
         VStack(alignment: .leading, spacing: 4) {
             Text(entry.displayName).font(.title3.bold())
             Text("\(entry.family) · \(entry.subfamily) · 字重 \(entry.weight) · \(entry.glyphCount) 字形 · UPM \(entry.unitsPerEm)")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption2).foregroundStyle(.secondary)
             if !entry.postScriptName.isEmpty {
                 Text("PostScript: \(entry.postScriptName)")
                     .font(.caption2).foregroundStyle(.secondary)
@@ -216,56 +277,70 @@ struct PreviewView: View {
     }
 
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 5) {
             TextField("预览文字", text: $text)
                 .textFieldStyle(.plain)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
+                .font(.caption)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
                 .background(.white.opacity(0.35),
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .stroke(.white.opacity(0.5), lineWidth: 0.8)
+                        .stroke(.white.opacity(0.5), lineWidth: 0.6)
                 )
             sliderRow(title: "字号", value: $size, range: 14...48, step: 1,
-                      display: "\(Int(size))")
+                      buttonStep: 1, display: "\(Int(size))")
             sliderRow(title: "粗细", value: $embolden,
                       range: 0...max(0.5, provider.emboldenCap), step: 0.5,
+                      buttonStep: 0.5, interactive: provider.weightAdjustable,
                       display: String(format: "+%.1f‰", embolden))
                 .disabled(!provider.weightAdjustable)
                 .opacity(provider.weightAdjustable ? 1 : 0.4)
             if provider.outlineType == "CFF" && !provider.isVariable {
                 Text("CFF 轮廓字体不支持真实加粗，粗细不可调（不做描边模拟）。")
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption2).foregroundStyle(.orange)
             } else if provider.isVariable {
                 Text("可变字体：粗细走 wght 轴实例化，实时预览。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption2).foregroundStyle(.secondary)
             } else if provider.weightAdjustable {
                 Text("粗细为真实轮廓外扩，所见即所得；上限按字重/UPM 动态限制，防孔洞糊死。")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption2).foregroundStyle(.secondary)
             }
+            // 行距单位为 pt，±1pt 约等于行高比 ±0.05
             sliderRow(title: "行距", value: $lineSpacing, range: 0...30, step: 1,
-                      display: "\(Int(lineSpacing))")
-            // 多行实时预览（行距只对多行文本生效）
-            Text(text + "\n春江潮水连海平\n海上明月共潮生")
-                .font(font(min(CGFloat(size), 20)))
-                .lineSpacing(CGFloat(lineSpacing))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
-                .background(.white.opacity(0.30),
-                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                      buttonStep: 1, display: "\(Int(lineSpacing))")
         }
     }
 
     private func sliderRow(title: String, value: Binding<Double>,
                            range: ClosedRange<Double>, step: Double,
+                           buttonStep: Double, interactive: Bool = true,
                            display: String) -> some View {
-        HStack {
-            Text(title).font(.subheadline)
+        HStack(spacing: 5) {
+            Text(title).font(.caption)
+            StepButton(systemName: "minus",
+                       enabled: interactive && value.wrappedValue > range.lowerBound + 0.0001) {
+                adjust(value, by: -buttonStep, range: range, step: step)
+            }
             Slider(value: value, in: range, step: step)
-            Text(display).font(.subheadline.monospacedDigit())
-                .frame(width: 52, alignment: .trailing)
+                .controlSize(.small)
+            StepButton(systemName: "plus",
+                       enabled: interactive && value.wrappedValue < range.upperBound - 0.0001) {
+                adjust(value, by: buttonStep, range: range, step: step)
+            }
+            Text(display).font(.caption.monospacedDigit())
+                .frame(width: 40, alignment: .trailing)
         }
+        .frame(height: 24)
+    }
+
+    /// 加减按钮步进：对齐到滑杆步长网格并钳制在范围内。
+    private func adjust(_ value: Binding<Double>, by delta: Double,
+                        range: ClosedRange<Double>, step: Double) {
+        let snapped = ((value.wrappedValue + delta) / step).rounded() * step
+        value.wrappedValue = min(max(snapped, range.lowerBound), range.upperBound)
     }
 
     /// 当前预览字体缩放到指定字号；尚未就绪时回退系统字体。
