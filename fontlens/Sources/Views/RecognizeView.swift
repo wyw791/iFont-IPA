@@ -12,17 +12,21 @@ struct RecognizeView: View {
     @State private var working = false
     @State private var status: String? = nil
 
+    // AI 识别设置（仅存本机 UserDefaults）
+    @AppStorage("ai.baseURL") private var aiBaseURL = "https://api.openai.com/v1"
+    @AppStorage("ai.apiKey") private var aiAPIKey = ""
+    @AppStorage("ai.model") private var aiModel = "gpt-4o-mini"
+    @State private var aiWorking = false
+    @State private var aiResult: String? = nil
+    @State private var aiError: String? = nil
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("导入一张截图，在字体库里找出最像的字体。识别范围 = 字体库，库里字体越多越准。")
+                    Text("导入一张截图，AI 直接识别图中文字是什么字体。也可以用字体库做离线比对（次要功能）。")
                         .font(.subheadline).foregroundStyle(.secondary)
-                    if store.entries.isEmpty {
-                        Label("字体库为空：先到「字体库」导入字体包，再回来识别。",
-                              systemImage: "exclamationmark.triangle")
-                            .font(.subheadline).foregroundStyle(.orange)
-                    }
+                    aiSettings
                     HStack(spacing: 12) {
                         PhotosPicker(selection: $photoItem, matching: .images) {
                             Label("从相册选截图", systemImage: "photo")
@@ -39,20 +43,21 @@ struct RecognizeView: View {
                                             in: RoundedRectangle(cornerRadius: 12))
                         }
                     }
-                    if working {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text("识别中…").foregroundStyle(.secondary)
-                        }
-                    }
-                    if let status = status {
-                        Text(status).font(.subheadline).foregroundStyle(.secondary)
-                    }
                     if let shot = screenshot {
                         Image(uiImage: shot)
                             .resizable().scaledToFit()
                             .clipShape(RoundedRectangle(cornerRadius: 12))
                             .frame(maxHeight: 320)
+                        aiSection
+                    }
+                    if working {
+                        HStack(spacing: 10) {
+                            ProgressView()
+                            Text("离线比对中…").foregroundStyle(.secondary)
+                        }
+                    }
+                    if let status = status {
+                        Text(status).font(.subheadline).foregroundStyle(.secondary)
                     }
                     if !lines.isEmpty {
                         ocrSection
@@ -88,6 +93,109 @@ struct RecognizeView: View {
         }
     }
 
+    // MARK: AI 识别
+
+    private var aiSettings: some View {
+        DisclosureGroup {
+            VStack(alignment: .leading, spacing: 10) {
+                labeledField("Base URL", text: $aiBaseURL,
+                             placeholder: "https://api.openai.com/v1")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("API Key").font(.caption).foregroundStyle(.secondary)
+                    SecureField("sk-…（仅存本机）", text: $aiAPIKey)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                }
+                labeledField("模型", text: $aiModel, placeholder: "gpt-4o-mini")
+                Text("支持任意 OpenAI 兼容接口（需视觉模型）。Key 只保存在本机，不会上传到除你填写的接口外的任何地方。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            .padding(.top, 8)
+        } label: {
+            Label("AI 设置", systemImage: "gearshape")
+                .font(.subheadline.bold())
+        }
+        .padding(12)
+        .background(Color(.secondarySystemBackground),
+                    in: RoundedRectangle(cornerRadius: 14))
+    }
+
+    private func labeledField(_ title: String, text: Binding<String>,
+                              placeholder: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            TextField(placeholder, text: text)
+                .textFieldStyle(.roundedBorder)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .keyboardType(.URL)
+        }
+    }
+
+    private var aiSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                runAI()
+            } label: {
+                HStack(spacing: 8) {
+                    if aiWorking { ProgressView() }
+                    Label(aiWorking ? "AI 识别中…" : "AI 识别字体",
+                          systemImage: "sparkles")
+                        .font(.headline)
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 12)
+                .background(Color.accentColor.opacity(0.18),
+                            in: RoundedRectangle(cornerRadius: 12))
+            }
+            .disabled(aiWorking)
+            if let aiError = aiError {
+                Label(aiError, systemImage: "exclamationmark.triangle")
+                    .font(.subheadline).foregroundStyle(.orange)
+            }
+            if let aiResult = aiResult {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("AI 识别结果").font(.headline)
+                    Text(aiResult)
+                        .font(.body)
+                        .textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(Color(.secondarySystemBackground),
+                            in: RoundedRectangle(cornerRadius: 14))
+            }
+        }
+    }
+
+    private func runAI() {
+        guard let shot = screenshot else { return }
+        aiWorking = true
+        aiError = nil
+        aiResult = nil
+        let base = aiBaseURL
+        let key = aiAPIKey
+        let model = aiModel
+        Task {
+            do {
+                let result = try await AIFontRecognizer.recognize(
+                    image: shot, baseURL: base, apiKey: key, model: model)
+                await MainActor.run {
+                    aiResult = result
+                    aiWorking = false
+                }
+            } catch {
+                await MainActor.run {
+                    aiError = (error as? LocalizedError)?.errorDescription
+                        ?? error.localizedDescription
+                    aiWorking = false
+                }
+            }
+        }
+    }
+
+    // MARK: 离线比对（字体库，次要功能）
+
     private var ocrSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("截图文字 (OCR)").font(.headline)
@@ -107,7 +215,9 @@ struct RecognizeView: View {
 
     private var candidateSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("最像的字体 Top \(candidates.count)").font(.headline)
+            Text("离线比对（字体库）Top \(candidates.count)").font(.headline)
+            Text("把截图文字与已导入字体逐一渲染比对，仅供参考；字体不在库里时比对不准，请以 AI 识别为准。")
+                .font(.caption).foregroundStyle(.secondary)
             ForEach(Array(candidates.enumerated()), id: \.offset) { pair in
                 let candidate = pair.element
                 VStack(alignment: .leading, spacing: 6) {
@@ -145,12 +255,15 @@ struct RecognizeView: View {
         }
     }
 
+    /// 导入截图后跑 OCR + 离线比对；OCR 没识别到文字不阻断 AI 识别。
     private func analyze(_ image: UIImage) {
         let normalized = Recognizer.normalized(image)
         screenshot = normalized
         lines = []
         candidates = []
         status = nil
+        aiResult = nil
+        aiError = nil
         working = true
         let storeRef = store
         DispatchQueue.global(qos: .userInitiated).async {
@@ -164,11 +277,11 @@ struct RecognizeView: View {
                 candidates = found
                 working = false
                 if foundLines.isEmpty {
-                    status = "没识别到文字，换一张文字清晰的截图试试。"
+                    status = "离线 OCR 没提取到文字（不影响上方 AI 识别）。"
                 } else if storeRef.entries.isEmpty {
-                    status = "已提取截图文字。字体库为空，导入字体包后重新识别即可比对。"
+                    status = "字体库为空，离线比对跳过；AI 识别不受影响。"
                 } else if let top = found.first, top.score < 0.30 {
-                    status = "未匹配：截图字体与字体库里的字体都不像，可能不在库中。"
+                    status = "离线比对未匹配：截图字体可能不在字体库中，请看 AI 识别结果。"
                 } else {
                     status = nil
                 }
