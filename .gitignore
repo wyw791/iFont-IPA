@@ -1,0 +1,10 @@
+out/
+*.ttc
+*.ttf
+*.otf
+*.ipa
+__pycache__/
+*.pyc
+.DS_Store
+app/*.xcodeproj/
+build/

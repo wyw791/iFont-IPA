@@ -1,0 +1,64 @@
+name: Build IPA (unsigned)
+
+# 通用仓库写法：macOS runner 上 XcodeGen 生成工程，xcodebuild 未签名构建，
+# 产出两个变体：
+#   - iFont-certificate.ipa：无特殊权限，用户自签（iOS 27 走此版 + Facet）
+#   - iFont-trollstore.ipa：ldid 注入 TrollStore entitlements（iOS 16.2 可用）
+# 本 workflow 尚未在真实仓库跑过，首次运行可能需要按报错调整。
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: brew install xcodegen ldid
+
+      - name: Generate Xcode project
+        working-directory: app
+        run: xcodegen generate
+
+      - name: Build unsigned app
+        working-directory: app
+        run: |
+          xcodebuild \
+            -project iFont.xcodeproj \
+            -scheme iFont \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ../build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package certificate IPA
+        run: |
+          APP=$(find build -name 'iFont.app' -path '*Release-iphoneos*' | head -1)
+          echo "APP=$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -r iFont-certificate.ipa Payload
+          rm -rf Payload
+
+      - name: Package TrollStore IPA
+        run: |
+          APP=$(find build -name 'iFont.app' -path '*Release-iphoneos*' | head -1)
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          ldid -Sapp/Entitlements/trollstore.entitlements Payload/iFont.app/iFont
+          zip -r iFont-trollstore.ipa Payload
+          rm -rf Payload
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: iFont-IPA
+          path: |
+            iFont-certificate.ipa
+            iFont-trollstore.ipa
