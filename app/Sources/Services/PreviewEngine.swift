@@ -11,6 +11,11 @@ final class PreviewEngine: ObservableObject {
     /// 当前预览字体（基准字号 30，视图按需缩放）。
     @Published private(set) var ctFont: CTFont? = nil
     @Published private(set) var isVariablePreview: Bool = false
+    /// 当前选中面的粗细上限/可调性（预览页悬浮面板用，合并 FontLens 行为）。
+    @Published private(set) var emboldenCap: Double = 0
+    @Published private(set) var weightAdjustable: Bool = false
+    @Published private(set) var outlineType: String = ""
+    @Published private(set) var isVariable: Bool = false
 
     static let baseSize: CGFloat = 30
 
@@ -22,14 +27,27 @@ final class PreviewEngine: ObservableObject {
     /// 请求更新预览。text 应包含预览区与多场景用到的全部字符，
     /// 保证子集加粗覆盖所有展示字形。
     func update(parsed: ParsedFont?, entryID: String?,
+                faceIndex: Int? = nil,
                 emboldenPermille: Double, text: String) {
         guard let parsed = parsed, let entryID = entryID else {
             ctFont = nil
             lastKey = ""
+            emboldenCap = 0
+            weightAdjustable = false
+            outlineType = ""
+            isVariable = false
             return
         }
+        let resolvedFace = (faceIndex != nil && faceIndex! >= 0
+                            && faceIndex! < parsed.faces.count)
+            ? faceIndex! : parsed.primaryFaceIndex
+        let selFace = parsed.faces[resolvedFace]
+        emboldenCap = selFace.emboldenCapPermille
+        weightAdjustable = selFace.emboldenCapPermille > 0
+        outlineType = selFace.outlineType
+        isVariable = selFace.isVariable
         let rounded = (emboldenPermille * 2).rounded() / 2   // 0.5‰ 量化，减少重建
-        let key = "\(entryID)|\(rounded)|\(text.hashValue)"
+        let key = "\(entryID)|\(resolvedFace)|\(rounded)|\(text.hashValue)"
         guard key != lastKey else { return }
         lastKey = key
         generation += 1
@@ -37,7 +55,7 @@ final class PreviewEngine: ObservableObject {
         pendingWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self else { return }
-            let faceIndex = parsed.primaryFaceIndex
+            let faceIndex = resolvedFace
             let face = parsed.faces[faceIndex]
             var font: CTFont? = nil
             var variable = false

@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 struct iFontApp: App {
@@ -11,12 +12,27 @@ struct iFontApp: App {
                 .environmentObject(themeStore)
                 .environmentObject(appState)
                 .onOpenURL { url in
-                    // 从“文件”等 App 以 iFont 打开字体文件时导入字体库
-                    let ext = url.pathExtension.lowercased()
-                    if ["ttf", "otf", "ttc", "otc"].contains(ext) {
-                        appState.importFont(from: url)
-                    }
+                    handleOpenURL(url)
                 }
         }
+    }
+
+    /// 从“文件”等 App 以 iFont 打开时按类型分发：
+    /// 图片 -> 识字体页；字体/zip/文件夹 -> 统一字体库导入。
+    private func handleOpenURL(_ url: URL) {
+        let ext = url.pathExtension.lowercased()
+        let imageExts = ["png", "jpg", "jpeg", "heic", "heif", "gif", "webp", "bmp", "tiff"]
+        if imageExts.contains(ext) {
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            if let data = try? Data(contentsOf: url),
+               let image = UIImage(data: data) {
+                appState.pendingScreenshot = image
+                appState.selectedTab = 4
+                return
+            }
+        }
+        appState.importFiles([url])
+        appState.selectedTab = 1
     }
 }

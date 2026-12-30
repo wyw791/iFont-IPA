@@ -52,7 +52,7 @@ struct ConvertView: View {
             .fontImporter(isPresented: $showImporter, appState: appState)
             .onAppear { syncFromSelection() }
             .onChange(of: appState.selectedID) { _ in syncFromSelection() }
-            .onChange(of: appState.parsedEntryID) { _ in
+            .onChange(of: appState.parsedVersion) { _ in
                 if options.emboldenPermille > cap {
                     options.emboldenPermille = cap
                 }
@@ -87,6 +87,7 @@ struct ConvertView: View {
     private func refreshPreview() {
         preview.update(parsed: appState.parsed,
                        entryID: appState.selectedID,
+                       faceIndex: appState.selectedFaceIndex,
                        emboldenPermille: isCFF ? 0 : options.emboldenPermille,
                        text: options.previewText + PreviewTexts.allSceneText)
     }

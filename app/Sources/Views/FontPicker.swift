@@ -1,10 +1,11 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// 字体文件类型（ttf/otf/ttc/otc + 通用字体类型）。
+/// 导入类型：字体文件 + zip 字体包 + 文件夹（合并 FontLens 导入能力）。
+/// 含 .data/.item 兜底，实际按文件头魔数识别，不依赖扩展名。
 enum FontFileTypes {
     static var all: [UTType] {
-        var types: [UTType] = [.font]
+        var types: [UTType] = [.font, .zip, .data, .item, .folder]
         for ext in ["ttf", "otf", "ttc", "otc"] {
             if let t = UTType(filenameExtension: ext) { types.append(t) }
         }
@@ -17,12 +18,10 @@ extension View {
     func fontImporter(isPresented: Binding<Bool>, appState: AppState) -> some View {
         fileImporter(isPresented: isPresented,
                      allowedContentTypes: FontFileTypes.all,
-                     allowsMultipleSelection: false) { result in
+                     allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
-                if let url = urls.first {
-                    appState.importFont(from: url)
-                }
+                appState.importFiles(urls)
             case .failure(let error):
                 appState.errorMessage = "选择文件失败：\(error.localizedDescription)"
             }
@@ -56,7 +55,7 @@ struct FontLibraryBar: View {
                     VStack(spacing: 6) {
                         Image(systemName: "doc.badge.plus")
                             .font(.title2).foregroundStyle(theme.accent)
-                        Text("选择字体文件（TTF / OTF / TTC）")
+                        Text("选择字体 / zip 字体包 / 文件夹")
                             .font(.subheadline).foregroundStyle(theme.text)
                         Text("导入后保存在字体库，重启 App 还在")
                             .font(.caption).foregroundStyle(theme.muted)
