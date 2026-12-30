@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import Combine
 
 /// 统一字体库条目（iFont + FontLens 合并后共用一套存储）：
 /// 持久化到 Documents/Fonts/index.json，字体文件同目录。
@@ -47,6 +48,32 @@ struct FontEntry: Codable, Identifiable, Equatable {
     }
 }
 
+extension FontEntry {
+    /// 旧格式容错：faceIndex/postScriptName 等字段缺失不整库失败。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? UUID().uuidString
+        fileName = try c.decodeIfPresent(String.self, forKey: .fileName) ?? ""
+        originalName = try c.decodeIfPresent(String.self, forKey: .originalName) ?? fileName
+        displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? originalName
+        family = try c.decodeIfPresent(String.self, forKey: .family) ?? ""
+        subfamily = try c.decodeIfPresent(String.self, forKey: .subfamily) ?? ""
+        weightClass = try c.decodeIfPresent(Int.self, forKey: .weightClass) ?? 400
+        numGlyphs = try c.decodeIfPresent(Int.self, forKey: .numGlyphs) ?? 0
+        unitsPerEm = try c.decodeIfPresent(Int.self, forKey: .unitsPerEm) ?? 1000
+        outlineType = try c.decodeIfPresent(String.self, forKey: .outlineType) ?? ""
+        isVariable = try c.decodeIfPresent(Bool.self, forKey: .isVariable) ?? false
+        faceCount = try c.decodeIfPresent(Int.self, forKey: .faceCount) ?? 1
+        fileBytes = try c.decodeIfPresent(Int.self, forKey: .fileBytes) ?? 0
+        addedAt = try c.decodeIfPresent(Date.self, forKey: .addedAt) ?? Date()
+        options = try c.decodeIfPresent(ConvertOptions.self, forKey: .options)
+            ?? ConvertOptions()
+        faceIndex = try c.decodeIfPresent(Int.self, forKey: .faceIndex)
+        postScriptName = try c.decodeIfPresent(String.self, forKey: .postScriptName)
+    }
+
+}
+
 /// 全局状态：统一字体库、当前选中字体、缺字报告、转换进度与产物、
 /// 识字体页待处理截图（从外部打开图片时分发过来）。
 final class AppState: ObservableObject {
@@ -68,6 +95,26 @@ final class AppState: ObservableObject {
     /// 当前 Tab（0 首页 1 字体库 2 预览 3 转换 4 识字体 5 设置），
     /// 放全局状态以便 onOpenURL 分发与首页磁贴跳转。
     @Published var selectedTab: Int = 0
+
+    // MARK: 跨页保留状态（只渲染当前页，切 Tab 不丢）
+    @Published var previewText: String = "我爱的小字体预览 Abc123"
+    @Published var previewSize: Double = 21
+    @Published var previewEmbolden: Double = 0
+    @Published var previewLineSpacing: Double = 6
+    @Published var librarySearch: String = ""
+    @Published var recogScreenshot: UIImage? = nil
+    @Published var recogLines: [OCRLine] = []
+    @Published var recogCandidates: [MatchCandidate] = []
+    @Published var recogStatus: String? = nil
+    @Published var recogAIResult: String? = nil
+    @Published var recogAIError: String? = nil
+    @Published var recogAIDiagnostic: String? = nil
+    /// 预览引擎常驻 AppState：切页不重建、不重复解析大字体。
+    let previewEngine = PreviewEngine()
+    /// 缺字/覆盖率缓存（fileName|face），按需后台算一次。
+    private var missingCache: [String: MissingReport] = [:]
+    private var parsingFileName: String? = nil
+    private var engineCancellable: AnyCancellable? = nil
 
     /// 当前选中字体文件的解析结果（内存缓存，含原始字节；多面共享）。
     private(set) var parsed: ParsedFont? = nil
@@ -102,25 +149,38 @@ final class AppState: ObservableObject {
     private var indexURL: URL { Self.fontsURL.appendingPathComponent("index.json") }
 
     init() {
+        // 预览引擎变化转发给 AppState 观察者（预览页据此刷新字形）。
+        engineCancellable = previewEngine.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
         try? FileManager.default.createDirectory(at: Self.fontsURL,
                                                  withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: Self.exportsURL,
                                                  withIntermediateDirectories: true)
         loadIndex()
-        if let first = entries.first {
-            select(id: first.id)
-        }
+        // 启动零重活：只恢复选中 ID，不解析字体、不算覆盖率。
+        // 解析延迟到进入预览/转换页或点选字体时后台进行。
+        selectedID = entries.first?.id
     }
 
     private func loadIndex() {
-        guard let data = try? Data(contentsOf: indexURL) else { return }
+        // index 损坏/旧格式一律回退空库，启动绝不崩。
+        guard let data = try? Data(contentsOf: indexURL), !data.isEmpty else { return }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        if let decoded = try? decoder.decode([FontEntry].self, from: data) {
-            entries = decoded.filter {
-                FileManager.default.fileExists(
-                    atPath: Self.fontsURL.appendingPathComponent($0.fileName).path)
+        var decoded = (try? decoder.decode([FontEntry].self, from: data)) ?? []
+        if decoded.isEmpty,
+           let raw = try? JSONSerialization.jsonObject(with: data) as? [Any] {
+            // 逐条容错：坏条目跳过，好条目保留。
+            decoded = raw.compactMap { item in
+                guard let d = try? JSONSerialization.data(withJSONObject: item)
+                else { return nil }
+                return try? decoder.decode(FontEntry.self, from: d)
             }
+        }
+        entries = decoded.filter {
+            !$0.fileName.isEmpty && FileManager.default.fileExists(
+                atPath: Self.fontsURL.appendingPathComponent($0.fileName).path)
         }
     }
 
@@ -138,7 +198,8 @@ final class AppState: ObservableObject {
     }
 
     func data(for entry: FontEntry) -> Data? {
-        try? Data(contentsOf: fileURL(for: entry))
+        // 内存映射读大字体，不整份拷贝进 RAM。
+        try? Data(contentsOf: fileURL(for: entry), options: [.mappedIfSafe])
     }
 
     // MARK: 导入（合并 FontLens：zip/文件夹/magic 识别/嵌套递归）
@@ -321,14 +382,18 @@ final class AppState: ObservableObject {
             refreshMissing()
             return
         }
+        if parsingFileName == entry.fileName { return }
+        parsingFileName = entry.fileName
+        CFFOutlines.clearCache()
         let url = Self.fontsURL.appendingPathComponent(entry.fileName)
         let fileName = entry.fileName
         queue.async { [weak self] in
             guard let self = self else { return }
             do {
-                let data = try Data(contentsOf: url)
+                let data = try Data(contentsOf: url, options: [.mappedIfSafe])
                 let parsedFont = try FontBinary.parse(data: data)
                 DispatchQueue.main.async {
+                    if self.parsingFileName == fileName { self.parsingFileName = nil }
                     guard self.selectedEntry?.fileName == fileName else { return }
                     self.parsed = parsedFont
                     self.parsedFileName = fileName
@@ -338,10 +403,21 @@ final class AppState: ObservableObject {
                 }
             } catch {
                 DispatchQueue.main.async {
+                    if self.parsingFileName == fileName { self.parsingFileName = nil }
                     self.errorMessage = "读取字体失败：\(error.localizedDescription)"
                 }
             }
         }
+    }
+
+    /// 进入预览/转换页时调用：选中字体尚未解析才后台解析（启动不解析）。
+    func ensureParsed() {
+        guard let entry = selectedEntry else { return }
+        if parsed != nil && parsedFileName == entry.fileName {
+            refreshMissing()
+            return
+        }
+        select(id: entry.id)
     }
 
     func delete(id: String) {
@@ -349,9 +425,9 @@ final class AppState: ObservableObject {
         // 同一文件的多面一起删（与 FontLens 行为一致）
         let sameFileIDs = Set(entries.filter { $0.fileName == entry.fileName }
             .map { $0.id })
-        for e in entries where e.fileName == entry.fileName {
-            FontRender.invalidate(entryID: e.id)
-        }
+        FontRender.invalidate(fileName: entry.fileName)
+        CFFOutlines.clearCache()
+        missingCache = missingCache.filter { !$0.key.hasPrefix(entry.fileName + "|") }
         try? FileManager.default.removeItem(
             at: Self.fontsURL.appendingPathComponent(entry.fileName))
         entries.removeAll { $0.fileName == entry.fileName }
@@ -378,11 +454,27 @@ final class AppState: ObservableObject {
     }
 
     private func refreshMissing() {
-        guard let parsed = parsed else { missingReport = nil; return }
+        guard let parsed = parsed, let entry = selectedEntry else {
+            missingReport = nil
+            return
+        }
         let faceIndex = selectedFaceIndex
+        let key = "\(entry.fileName)|\(faceIndex)"
+        if let cached = missingCache[key] {
+            missingReport = cached
+            return
+        }
+        missingReport = nil
         queue.async { [weak self] in
             let report = FontEngine.checkMissing(parsed: parsed, faceIndex: faceIndex)
-            DispatchQueue.main.async { self?.missingReport = report }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.missingCache[key] = report
+                if self.selectedEntry?.fileName == entry.fileName
+                    && self.selectedFaceIndex == faceIndex {
+                    self.missingReport = report
+                }
+            }
         }
     }
 

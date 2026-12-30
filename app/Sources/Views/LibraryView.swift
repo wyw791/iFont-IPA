@@ -9,21 +9,20 @@ struct LibraryView: View {
     @Binding var selectedTab: Int
     @EnvironmentObject var appState: AppState
     @State private var showImporter = false
-    @State private var searchText = ""
 
     private var filtered: [FontEntry] {
-        guard !searchText.isEmpty else { return appState.entries }
+        guard !appState.librarySearch.isEmpty else { return appState.entries }
         return appState.entries.filter {
-            $0.displayName.localizedCaseInsensitiveContains(searchText)
-                || $0.family.localizedCaseInsensitiveContains(searchText)
-                || $0.originalName.localizedCaseInsensitiveContains(searchText)
+            $0.displayName.localizedCaseInsensitiveContains(appState.librarySearch)
+                || $0.family.localizedCaseInsensitiveContains(appState.librarySearch)
+                || $0.originalName.localizedCaseInsensitiveContains(appState.librarySearch)
         }
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     importCard
                     if let message = appState.importMessage {
                         Label(message, systemImage: "info.circle")
@@ -42,7 +41,7 @@ struct LibraryView: View {
                             entryRow(entry)
                         }
                         if filtered.isEmpty {
-                            Text("没有匹配「\(searchText)」的字体")
+                            Text("没有匹配「\(appState.librarySearch)」的字体")
                                 .font(.footnote).foregroundStyle(theme.muted)
                         }
                     }
@@ -51,7 +50,7 @@ struct LibraryView: View {
             }
             .background(theme.bg)
             .navigationTitle("字体库")
-            .searchable(text: $searchText, prompt: "搜索字体名")
+            .searchable(text: $appState.librarySearch, prompt: "搜索字体名")
             .fontImporter(isPresented: $showImporter, appState: appState)
             .alert("提示", isPresented: Binding(
                 get: { appState.errorMessage != nil },
@@ -179,19 +178,9 @@ struct LibraryView: View {
 
     /// 字形预览大字：用该字体真实渲染「永」字（FontRender 单面提取）。
     private func glyphPreview(_ entry: FontEntry) -> some View {
-        Text("永")
-            .font(glyphFont(entry))
-            .foregroundStyle(theme.text)
+        GlyphPreviewView(entry: entry, fileURL: appState.fileURL(for: entry),
+                         size: 30, color: theme.text)
             .frame(width: 52, height: 52)
             .background(theme.surface2, in: RoundedRectangle(cornerRadius: 14))
-    }
-
-    private func glyphFont(_ entry: FontEntry) -> Font {
-        if let ct = FontRender.ctFont(entry: entry,
-                                      fileURL: appState.fileURL(for: entry),
-                                      size: 30) {
-            return Font(ct)
-        }
-        return .system(size: 30)
     }
 }

@@ -79,8 +79,16 @@ enum Recognizer {
     /// 对字体库逐个渲染相同文字，与截图裁剪做二值图 IoU，返回 Top5。
     static func match(lines: [OCRLine], appState: AppState) -> [MatchCandidate] {
         var results: [MatchCandidate] = []
+        // 同一 TTC 多面共享文件：每文件只映射读一次，不逐面重复读几十 MB。
+        var dataByFile: [String: Data] = [:]
         for entry in appState.entries {
-            guard let data = appState.data(for: entry) else { continue }
+            let data: Data
+            if let cached = dataByFile[entry.fileName] {
+                data = cached
+            } else if let loaded = appState.data(for: entry) {
+                dataByFile = [entry.fileName: loaded]  // 只保留当前文件，防多份常驻
+                data = loaded
+            } else { continue }
             var weighted = 0.0
             var totalWeight = 0.0
             var bestImage: UIImage? = nil

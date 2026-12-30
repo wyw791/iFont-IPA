@@ -92,6 +92,14 @@ enum CFFOutlines {
     private static var cachedKey: String = ""
     private static var cachedFont: CFFFont? = nil
 
+    /// 切换/删除字体时释放缓存的 CFF 表副本（单份上限，防常驻几十 MB）。
+    static func clearCache() {
+        cacheLock.lock()
+        cachedKey = ""
+        cachedFont = nil
+        cacheLock.unlock()
+    }
+
     private static func parsedCFF(bytes: [UInt8], range: Range<Int>,
                                   numGlyphs: Int, unitsPerEm: Int) throws -> CFFFont {
         // 指纹：表位置/长度 + 头尾采样，避免不同字体误命中

@@ -4,9 +4,10 @@ import SwiftUI
 /// 6 主题贯穿全部页面（theme 传入各页 + 底栏选中态）。
 ///
 /// 不用系统 TabView：6 个 Tab 会被 iOS 折叠成「More」，
-/// 识字体/设置被藏进去。改为 ZStack 常驻全部页面 + 自定义底部
-/// TabBar（6 项小图标+小字全显），切 Tab 只切换可见性，
-/// 页面状态（预览参数、识别结果、滚动位置）不重置。
+/// 识字体/设置被藏进去。改为只渲染当前页 + 自定义底部 TabBar
+/// （6 项全显）。6 页常驻会让全部 onAppear 在启动时执行、字体库
+/// 每行同步读大字体，直接闪退/卡顿。关键状态（预览参数、识别
+/// 结果、搜索词）上提到 AppState，切 Tab 不丢。
 struct ContentView: View {
     @EnvironmentObject var themeStore: ThemeStore
     @EnvironmentObject var appState: AppState
@@ -28,30 +29,21 @@ struct ContentView: View {
 
     var body: some View {
         let theme = themeStore.current(colorScheme: colorScheme)
-        ZStack {
-            page(0) { HomeView(theme: theme, selectedTab: $appState.selectedTab) }
-            page(1) { LibraryView(theme: theme, selectedTab: $appState.selectedTab) }
-            page(2) { PreviewView(theme: theme, selectedTab: $appState.selectedTab) }
-            page(3) { ConvertView(theme: theme) }
-            page(4) { RecognizeView(theme: theme) }
-            page(5) { SettingsView(theme: theme) }
+        Group {
+            switch appState.selectedTab {
+            case 1: LibraryView(theme: theme, selectedTab: $appState.selectedTab)
+            case 2: PreviewView(theme: theme, selectedTab: $appState.selectedTab)
+            case 3: ConvertView(theme: theme)
+            case 4: RecognizeView(theme: theme)
+            case 5: SettingsView(theme: theme)
+            default: HomeView(theme: theme, selectedTab: $appState.selectedTab)
+            }
         }
         .background(theme.bg)
         .tint(theme.accent)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             tabBar(theme: theme)
         }
-    }
-
-    /// 页面常驻层级、只切换可见性：状态保留，切 Tab 不重置。
-    private func page<Content: View>(_ index: Int,
-                                     @ViewBuilder content: () -> Content) -> some View {
-        let active = appState.selectedTab == index
-        return content()
-            .opacity(active ? 1 : 0)
-            .allowsHitTesting(active)
-            .accessibilityHidden(!active)
-            .zIndex(active ? 1 : 0)
     }
 
     /// 自定义底部 TabBar：6 项全显，小图标 + 小字，主题色选中态，

@@ -247,16 +247,13 @@ struct PreviewView: View {
     let theme: AppTheme
     @Binding var selectedTab: Int
     @EnvironmentObject var appState: AppState
-    @StateObject private var provider = PreviewEngine()
-    @State private var text = "我爱的小字体预览 Abc123"
-    @State private var size: Double = 21
-    @State private var embolden: Double = 0      // ‰，真实轮廓加粗
-    @State private var lineSpacing: Double = 6   // pt，多行行距
+    // 参数与引擎常驻 AppState：只渲染当前页时切 Tab 不丢、不重解析。
+    private var provider: PreviewEngine { appState.previewEngine }
     @State private var panelExpanded = false     // 默认只显示右下角小圆钮，几乎不遮挡预览
 
     /// 所有截图展示的字符集合，保证加粗子集全覆盖。
     private var allPreviewText: String {
-        text + "12月30日星期三15:5418:12这个字体装上效果怎么样春江潮水连海平海上明月共潮生"
+        appState.previewText + "12月30日星期三15:5418:12这个字体装上效果怎么样春江潮水连海平海上明月共潮生"
             + "滟滟随波千万里何处春江无月明江流宛转绕芳甸月照花林皆似霰空里流霜不觉飞汀上白沙看不见"
             + "设置飞行模式无线局域网蓝牙蜂窝网络通知声音与触感专注模式屏幕使用时间通用控制中心显示与亮度主屏幕辅助功能壁纸与搜索面容密码打开关闭已连接"
             + "微信小明发送消息语音按住说话相册相机时钟天气地图照片备忘录音乐钱包健康文件图书播客新闻股票提醒事项日历信息邮件浏览器应用商店"
@@ -305,9 +302,10 @@ struct PreviewView: View {
                     )
                     // 液态玻璃悬浮调节面板：浮在截图上方，不挤压预览布局
                     if appState.selectedEntry != nil {
-                        FloatingPanelView(theme: theme, text: $text, size: $size,
-                                          embolden: $embolden,
-                                          lineSpacing: $lineSpacing,
+                        FloatingPanelView(theme: theme, text: $appState.previewText,
+                                          size: $appState.previewSize,
+                                          embolden: $appState.previewEmbolden,
+                                          lineSpacing: $appState.previewLineSpacing,
                                           provider: provider,
                                           containerSize: geo.size,
                                           controlsExpanded: $panelExpanded)
@@ -316,20 +314,20 @@ struct PreviewView: View {
             }
             .background(theme.bg)
             .navigationTitle("预览")
-            .onAppear { syncProvider() }
+            .onAppear { appState.ensureParsed(); syncProvider() }
             .onChange(of: appState.selectedID) { _ in
-                embolden = 0
+                appState.previewEmbolden = 0
                 syncProvider()
             }
             .onChange(of: appState.parsedVersion) { _ in syncProvider() }
-            .onChange(of: embolden) { _ in requestUpdate() }
-            .onChange(of: text) { _ in requestUpdate() }
+            .onChange(of: appState.previewEmbolden) { _ in requestUpdate() }
+            .onChange(of: appState.previewText) { _ in requestUpdate() }
             .onChange(of: provider.emboldenCap) { cap in
-                if embolden > cap { embolden = cap }
+                if appState.previewEmbolden > cap { appState.previewEmbolden = cap }
                 requestUpdate()
             }
             .onChange(of: provider.thinCap) { cap in
-                if embolden < -cap { embolden = -cap }
+                if appState.previewEmbolden < -cap { appState.previewEmbolden = -cap }
                 requestUpdate()
             }
         }
@@ -341,7 +339,7 @@ struct PreviewView: View {
         provider.update(parsed: appState.parsed,
                         entryID: appState.selectedID,
                         faceIndex: appState.selectedFaceIndex,
-                        emboldenPermille: embolden, text: allPreviewText)
+                        emboldenPermille: appState.previewEmbolden, text: allPreviewText)
     }
 
     private var emptyState: some View {
@@ -443,7 +441,7 @@ struct PreviewView: View {
     // MARK: 锁屏截图
 
     private var lockScreenShot: some View {
-        let s = CGFloat(size)
+        let s = CGFloat(appState.previewSize)
         return VStack(spacing: 0) {
             statusBar(dark: false, s: s)
             VStack(spacing: 4) {
@@ -452,7 +450,7 @@ struct PreviewView: View {
             }
             .padding(.top, 44)
             notificationCard(app: "微信", color: .green, symbol: "message.fill",
-                             time: "现在", body: text, s: s)
+                             time: "现在", body: appState.previewText, s: s)
                 .padding(.horizontal, 12)
                 .padding(.top, 36)
             Spacer()
@@ -496,7 +494,7 @@ struct PreviewView: View {
                     Text(time).font(font(s * 0.72)).opacity(0.75)
                 }
                 Text(body).font(font(s * 0.92)).lineLimit(2)
-                    .lineSpacing(CGFloat(lineSpacing))
+                    .lineSpacing(CGFloat(appState.previewLineSpacing))
             }
         }
         .padding(13)
@@ -507,7 +505,7 @@ struct PreviewView: View {
     // MARK: 微信聊天截图
 
     private var weChatShot: some View {
-        let s = CGFloat(size)
+        let s = CGFloat(appState.previewSize)
         return VStack(spacing: 0) {
             statusBar(dark: true, s: s)
                 .background(Color(red: 0.93, green: 0.93, blue: 0.93))
@@ -526,7 +524,7 @@ struct PreviewView: View {
             // 聊天区
             VStack(spacing: 16) {
                 Text("18:12").font(font(s * 0.7)).foregroundStyle(.secondary)
-                chatRow(text, mine: false, s: s)
+                chatRow(appState.previewText, mine: false, s: s)
                 chatRow("这个字体装上效果怎么样？", mine: true, s: s)
                 chatRow("春江潮水连海平，海上明月共潮生", mine: false, s: s)
                 chatRow("好看，粗细刚刚好", mine: true, s: s)
@@ -565,7 +563,7 @@ struct PreviewView: View {
             if !mine { avatar(color: .orange, symbol: "person.fill") }
             Text(t)
                 .font(font(s * 0.95))
-                .lineSpacing(CGFloat(lineSpacing))
+                .lineSpacing(CGFloat(appState.previewLineSpacing))
                 .padding(.horizontal, 13).padding(.vertical, 10)
                 .background(mine ? Color(red: 0.58, green: 0.9, blue: 0.42) : Color.white,
                             in: RoundedRectangle(cornerRadius: 8))
@@ -585,7 +583,7 @@ struct PreviewView: View {
     // MARK: 设置截图
 
     private var settingsShot: some View {
-        let s = CGFloat(size)
+        let s = CGFloat(appState.previewSize)
         return VStack(spacing: 0) {
             statusBar(dark: true, s: s)
             Text("设置").font(font(s * 1.05)).bold()
@@ -664,7 +662,7 @@ struct PreviewView: View {
     // MARK: 桌面截图
 
     private var homeScreenShot: some View {
-        let s = CGFloat(size)
+        let s = CGFloat(appState.previewSize)
         let apps: [(String, Color, String)] = [
             ("message.fill", .green, "微信"), ("photo.fill", .white, "相册"),
             ("camera.fill", .gray, "相机"), ("clock.fill", .black, "时钟"),
@@ -729,7 +727,7 @@ struct PreviewView: View {
     // MARK: 通知截图
 
     private var notificationShot: some View {
-        let s = CGFloat(size)
+        let s = CGFloat(appState.previewSize)
         return VStack(spacing: 0) {
             statusBar(dark: false, s: s)
             VStack(spacing: 2) {
@@ -739,7 +737,7 @@ struct PreviewView: View {
             .padding(.top, 30)
             VStack(spacing: 12) {
                 notificationCard(app: "微信", color: .green, symbol: "message.fill",
-                                 time: "现在", body: text, s: s)
+                                 time: "现在", body: appState.previewText, s: s)
                 notificationCard(app: "信息", color: .green, symbol: "bubble.left.fill",
                                  time: "5分钟前", body: "会议提醒：下午三点开会，记得带上资料", s: s)
                 notificationCard(app: "日历", color: .red, symbol: "calendar",
@@ -771,12 +769,12 @@ struct PreviewView: View {
     // MARK: 文章截图
 
     private var articleShot: some View {
-        let s = CGFloat(size)
+        let s = CGFloat(appState.previewSize)
         return VStack(spacing: 0) {
             statusBar(dark: true, s: s)
             VStack(alignment: .leading, spacing: 16) {
-                Text(text).font(font(s * 1.35)).bold()
-                    .lineSpacing(CGFloat(lineSpacing))
+                Text(appState.previewText).font(font(s * 1.35)).bold()
+                    .lineSpacing(CGFloat(appState.previewLineSpacing))
                 HStack(spacing: 10) {
                     Circle().fill(Color.orange).frame(width: 36, height: 36)
                         .overlay(Text("张").font(font(s * 0.8)).foregroundStyle(.white))
@@ -788,17 +786,17 @@ struct PreviewView: View {
                 }
                 Text("春江潮水连海平，海上明月共潮生。滟滟随波千万里，何处春江无月明。")
                     .font(font(s))
-                    .lineSpacing(CGFloat(lineSpacing))
+                    .lineSpacing(CGFloat(appState.previewLineSpacing))
                 Text("江流宛转绕芳甸，月照花林皆似霰。空里流霜不觉飞，汀上白沙看不见。")
                     .font(font(s))
-                    .lineSpacing(CGFloat(lineSpacing))
+                    .lineSpacing(CGFloat(appState.previewLineSpacing))
                 Text("夜色温柔，月光洒在江面上，远处传来悠扬的笛声，让人心旷神怡。")
                     .font(font(s))
-                    .lineSpacing(CGFloat(lineSpacing))
+                    .lineSpacing(CGFloat(appState.previewLineSpacing))
                 Text("The quick brown fox jumps over the lazy dog 0123456789")
                     .font(font(s * 0.92))
                     .foregroundStyle(.secondary)
-                    .lineSpacing(CGFloat(lineSpacing))
+                    .lineSpacing(CGFloat(appState.previewLineSpacing))
                 Spacer()
             }
             .frame(maxWidth: .infinity, alignment: .leading)

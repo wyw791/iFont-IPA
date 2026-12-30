@@ -9,20 +9,21 @@ struct RecognizeView: View {
     @EnvironmentObject var appState: AppState
     @State private var photoItem: PhotosPickerItem? = nil
     @State private var showImageImporter = false
-    @State private var screenshot: UIImage? = nil
-    @State private var lines: [OCRLine] = []
-    @State private var candidates: [MatchCandidate] = []
     @State private var working = false
-    @State private var status: String? = nil
+    // 截图/结果常驻 AppState，切 Tab 不丢（只渲染当前页）。
+    private var screenshot: UIImage? { appState.recogScreenshot }
+    private var lines: [OCRLine] { appState.recogLines }
+    private var candidates: [MatchCandidate] { appState.recogCandidates }
+    private var status: String? { appState.recogStatus }
 
     // AI 识别设置（仅存本机 UserDefaults）
     @AppStorage("ai.baseURL") private var aiBaseURL = "https://api.openai.com/v1"
     @AppStorage("ai.apiKey") private var aiAPIKey = ""
     @AppStorage("ai.model") private var aiModel = "gpt-4o-mini"
     @State private var aiWorking = false
-    @State private var aiResult: String? = nil
-    @State private var aiError: String? = nil
-    @State private var aiDiagnostic: String? = nil
+    private var aiResult: String? { appState.recogAIResult }
+    private var aiError: String? { appState.recogAIError }
+    private var aiDiagnostic: String? { appState.recogAIDiagnostic }
     @State private var testWorking = false
     @State private var testResult: String? = nil
     @State private var testDiagnostic: String? = nil
@@ -252,9 +253,9 @@ struct RecognizeView: View {
     private func runAI() {
         guard let shot = screenshot else { return }
         aiWorking = true
-        aiError = nil
-        aiResult = nil
-        aiDiagnostic = nil
+        appState.recogAIError = nil
+        appState.recogAIResult = nil
+        appState.recogAIDiagnostic = nil
         let base = aiBaseURL
         let key = aiAPIKey
         let model = aiModel
@@ -262,9 +263,9 @@ struct RecognizeView: View {
             let outcome = await AIFontRecognizer.recognize(
                 image: shot, baseURL: base, apiKey: key, model: model)
             await MainActor.run {
-                aiResult = outcome.text
-                aiError = outcome.error
-                aiDiagnostic = outcome.diagnostic
+                appState.recogAIResult = outcome.text
+                appState.recogAIError = outcome.error
+                appState.recogAIDiagnostic = outcome.diagnostic
                 aiWorking = false
             }
         }
@@ -334,13 +335,13 @@ struct RecognizeView: View {
     /// 导入截图后跑 OCR + 离线比对；OCR 没识别到文字不阻断 AI 识别。
     private func analyze(_ image: UIImage) {
         let normalized = Recognizer.normalized(image)
-        screenshot = normalized
-        lines = []
-        candidates = []
-        status = nil
-        aiResult = nil
-        aiError = nil
-        aiDiagnostic = nil
+        appState.recogScreenshot = normalized
+        appState.recogLines = []
+        appState.recogCandidates = []
+        appState.recogStatus = nil
+        appState.recogAIResult = nil
+        appState.recogAIError = nil
+        appState.recogAIDiagnostic = nil
         working = true
         let stateRef = appState
         DispatchQueue.global(qos: .userInitiated).async {
@@ -350,17 +351,17 @@ struct RecognizeView: View {
                 found = Recognizer.match(lines: foundLines, appState: stateRef)
             }
             DispatchQueue.main.async {
-                lines = foundLines
-                candidates = found
+                stateRef.recogLines = foundLines
+                stateRef.recogCandidates = found
                 working = false
                 if foundLines.isEmpty {
-                    status = "离线 OCR 没提取到文字（不影响上方 AI 识别）。"
+                    stateRef.recogStatus = "离线 OCR 没提取到文字（不影响上方 AI 识别）。"
                 } else if stateRef.entries.isEmpty {
-                    status = "字体库为空，离线比对跳过；AI 识别不受影响。"
+                    stateRef.recogStatus = "字体库为空，离线比对跳过；AI 识别不受影响。"
                 } else if let top = found.first, top.score < 0.30 {
-                    status = "离线比对未匹配：截图字体可能不在字体库中，请看 AI 识别结果。"
+                    stateRef.recogStatus = "离线比对未匹配：截图字体可能不在字体库中，请看 AI 识别结果。"
                 } else {
-                    status = nil
+                    stateRef.recogStatus = nil
                 }
             }
         }

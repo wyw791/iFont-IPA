@@ -767,7 +767,9 @@ extension FontBinary {
                             progress: ((Double) -> Void)? = nil)
         -> (glyf: Data, loca: Data) {
         var glyf = Data()
-        glyf.reserveCapacity(face.tables["glyf"]?.count ?? 0)
+        if onlyGIDs == nil {
+            glyf.reserveCapacity(face.tables["glyf"]?.count ?? 0)
+        }
         var loca = Data()
         loca.reserveCapacity((face.numGlyphs + 1) * 4)
         for gid in 0..<face.numGlyphs {
@@ -776,6 +778,8 @@ extension FontBinary {
                 continue
             }
             let shouldProcess = onlyGIDs?.contains(gid) ?? true
+            // 预览子集：集合外字形留空，不再整表拷贝（大字体每帧几十 MB）。
+            if onlyGIDs != nil && !shouldProcess { continue }
             if shouldProcess, strength != 0,
                case .simple(let points, let endPts) = parseGlyph(bytes: bytes, face: face, gid: gid) {
                 let emboldened = emboldenPoints(points, endPts: endPts, strength: strength)

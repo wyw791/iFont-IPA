@@ -52,7 +52,7 @@ struct ConvertView: View {
             .background(theme.bg)
             .navigationTitle("转换")
             .fontImporter(isPresented: $showImporter, appState: appState)
-            .onAppear { syncFromSelection() }
+            .onAppear { appState.ensureParsed(); syncFromSelection() }
             .onChange(of: appState.selectedID) { _ in syncFromSelection() }
             .onChange(of: appState.parsedVersion) { _ in
                 options.emboldenPermille = min(max(options.emboldenPermille, -thinCap), cap)

@@ -62,9 +62,9 @@ struct HomeView: View {
             }
             if let entry = appState.selectedEntry {
                 HStack(spacing: 14) {
-                    Text("永")
-                        .font(glyphFont(entry, size: 44))
-                        .foregroundStyle(theme.text)
+                    GlyphPreviewView(entry: entry,
+                                     fileURL: appState.fileURL(for: entry),
+                                     size: 44, color: theme.text)
                         .frame(width: 72, height: 72)
                         .background(theme.surface2,
                                     in: RoundedRectangle(cornerRadius: 18))
@@ -132,14 +132,6 @@ struct HomeView: View {
         .shadow(color: .black.opacity(0.06), radius: 10, x: 0, y: 4)
     }
 
-    private func glyphFont(_ entry: FontEntry, size: CGFloat) -> Font {
-        if let ct = FontRender.ctFont(entry: entry,
-                                      fileURL: appState.fileURL(for: entry),
-                                      size: size) {
-            return Font(ct)
-        }
-        return .system(size: size)
-    }
 
     // MARK: 功能磁贴
 
@@ -189,9 +181,9 @@ struct HomeView: View {
                         selectedTab = 2
                     } label: {
                         HStack(spacing: 10) {
-                            Text("永")
-                                .font(glyphFont(entry, size: 22))
-                                .foregroundStyle(theme.text)
+                            GlyphPreviewView(entry: entry,
+                                             fileURL: appState.fileURL(for: entry),
+                                             size: 22, color: theme.text)
                                 .frame(width: 40, height: 40)
                                 .background(theme.surface2,
                                             in: RoundedRectangle(cornerRadius: 11))

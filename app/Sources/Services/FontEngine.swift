@@ -28,9 +28,27 @@ struct ConvertOptions: Codable, Equatable {
     var previewText: String = "我爱的小字体预览 Abc123"
 
     var weightMode: WeightMode { WeightMode(rawValue: mode) ?? .dual }
+
     var compat: CompatLayer {
         compatAuto ? CompatLayer.forCurrentSystem()
             : (CompatLayer(rawValue: compatManual) ?? .ios9_17)
+    }
+}
+
+extension ConvertOptions {
+    /// 旧版 index.json 可能缺字段：逐字段容错解码，缺失用默认值，
+    /// 不能因为一个字段让整个字体库解码失败。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decodeIfPresent(String.self, forKey: .mode) ?? WeightMode.dual.rawValue
+        compatAuto = try c.decodeIfPresent(Bool.self, forKey: .compatAuto) ?? true
+        compatManual = try c.decodeIfPresent(String.self, forKey: .compatManual)
+            ?? CompatLayer.ios9_17.rawValue
+        sizePct = try c.decodeIfPresent(Double.self, forKey: .sizePct) ?? 0
+        linePct = try c.decodeIfPresent(Double.self, forKey: .linePct) ?? 0
+        emboldenPermille = try c.decodeIfPresent(Double.self, forKey: .emboldenPermille) ?? 0
+        previewText = try c.decodeIfPresent(String.self, forKey: .previewText)
+            ?? "我爱的小字体预览 Abc123"
     }
 }
 
@@ -372,11 +390,18 @@ enum FontEngine {
     static func previewFontData(parsed: ParsedFont, faceIndex: Int,
                                 emboldenPermille: Double, text: String) -> Data {
         let face = parsed.faces[faceIndex]
-        var tables: [(String, Data)] = face.tables.map {
-            ($0.key, Data(parsed.bytes[$0.value]))
-        }
+        // 预览只需渲染相关表：丢弃 GSUB/GPOS 等大表，避免每帧复制几十 MB。
+        let keep: Set<String> = ["head", "hhea", "maxp", "hmtx", "cmap", "name",
+                                 "OS/2", "post", "glyf", "loca", "CFF ", "CFF2",
+                                 "fvar", "gvar", "HVAR", "COLR", "CPAL", "VORG",
+                                 "vhea", "vmtx", "sbix", "CBDT", "CBLC"]
+        var tables: [(String, Data)] = face.tables
+            .filter { keep.contains($0.key) }
+            .map { ($0.key, Data(parsed.bytes[$0.value])) }
         var sfVersion = face.sfVersion
-        if emboldenPermille != 0 && face.weightAdjustableOutline && !face.isVariable {
+        // 粗细为 0 也走子集：只保留预览字形轮廓，产物从几十 MB 降到几百 KB，
+        // 滑杆拖动不再每帧复制整面字体（可变字体需完整 gvar，保持原样）。
+        if face.weightAdjustableOutline && !face.isVariable {
             let strength = emboldenPermille / 1000.0 * Double(face.unitsPerEm)
             let gids = FontBinary.glyphIDs(for: text, bytes: parsed.bytes, face: face)
             if face.outlineType == "CFF" {
