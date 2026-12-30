@@ -53,90 +53,39 @@ private struct StepButton: View {
     }
 }
 
-struct PreviewView: View {
-    @EnvironmentObject var store: FontStore
-    @StateObject private var provider = PreviewFontProvider()
-    @State private var text = "我爱的小字体预览 Abc123"
-    @State private var size: Double = 21
-    @State private var embolden: Double = 0      // ‰，真实轮廓加粗
-    @State private var lineSpacing: Double = 6   // pt，多行行距
+/// 液态玻璃悬浮调节面板（独立子视图）。
+///
+/// 拖动偏移/拖动状态只存在本视图内：长按拖动时每帧更新的只是
+/// panelDragTranslation，不会使父视图 PreviewView 的 body 重建，
+/// 因此六张大截图卡片不会跟着每帧重渲染（此前状态在父视图上，
+/// 一长按整页卡住的主因）。@AppStorage 只在松手 onEnded 时写一次，
+/// 拖动中不落盘。位移只走 .offset，不触发布局；无 scale/阴影动画跟手。
+private struct FloatingPanelView: View {
+    @Binding var text: String
+    @Binding var size: Double
+    @Binding var embolden: Double
+    @Binding var lineSpacing: Double
+    @ObservedObject var provider: PreviewFontProvider
+    let containerSize: CGSize
+
     @State private var controlsExpanded = true
-    /// 悬浮面板位置（相对底部居中停靠点的偏移），持久化保存。
+    /// 悬浮面板位置（相对底部居中停靠点的偏移），持久化保存，仅松手时写。
     @AppStorage("previewPanelOffsetX") private var panelOffsetX: Double = 0
     @AppStorage("previewPanelOffsetY") private var panelOffsetY: Double = 0
     @State private var panelDragTranslation: CGSize = .zero
     @State private var panelDragging = false
     @State private var panelJustDragged = false
+    @State private var haptic = UIImpactFeedbackGenerator(style: .medium)
 
-    /// 所有截图展示的字符集合，保证加粗子集全覆盖。
-    private var allPreviewText: String {
-        text + "12月30日星期三15:5418:12这个字体装上效果怎么样春江潮水连海平海上明月共潮生"
-            + "滟滟随波千万里何处春江无月明江流宛转绕芳甸月照花林皆似霰空里流霜不觉飞汀上白沙看不见"
-            + "设置飞行模式无线局域网蓝牙蜂窝网络通知声音与触感专注模式屏幕使用时间通用控制中心显示与亮度主屏幕辅助功能壁纸与搜索面容密码打开关闭已连接"
-            + "微信小明发送消息语音按住说话相册相机时钟天气地图照片备忘录音乐钱包健康文件图书播客新闻股票提醒事项日历信息邮件浏览器应用商店"
-            + "现在分钟前小时前昨天新消息会议提醒下午三点开会记得带上资料快递已到达驿站请及时取件"
-            + "春江花月夜张若虚作者阅读全文夜色温柔月光洒在江面上远处传来悠扬的笛声让人心旷神怡"
-            + "The quick brown fox jumps over the lazy dog 0123456789 VPN Siri ID 5G HomeWiFi"
-    }
 
-    var body: some View {
-        NavigationStack {
-            GeometryReader { geo in
-                ZStack(alignment: .bottom) {
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 28) {
-                            if let entry = store.selected {
-                                header(entry)
-                                    .padding(.horizontal, 16)
-
-                                screenshotSection("锁屏截图") { lockScreenShot }
-                                screenshotSection("微信聊天截图") { weChatShot }
-                                screenshotSection("设置截图") { settingsShot }
-                                screenshotSection("桌面截图") { homeScreenShot }
-                                screenshotSection("通知截图") { notificationShot }
-                                screenshotSection("文章截图") { articleShot }
-                            } else {
-                                Text("先到字体库导入字体，再回来预览。")
-                                    .foregroundStyle(.secondary)
-                                    .padding(.top, 40)
-                                    .padding(.horizontal, 16)
-                            }
-                        }
-                        .padding(.top, 8)
-                        // 底部留白，避免最后一张截图被悬浮面板挡住看不全
-                        .padding(.bottom, 150)
-                    }
-                    // 液态玻璃悬浮调节面板：浮在截图上方，不挤压预览布局
-                    if store.selected != nil {
-                        floatingPanel(containerSize: geo.size)
-                    }
-                }
-            }
-            .navigationTitle("预览")
-            .onAppear { syncProvider() }
-            .onChange(of: store.selectedID) { _ in
-                embolden = 0
-                syncProvider()
-            }
-            .onChange(of: embolden) { _ in requestUpdate() }
-            .onChange(of: text) { _ in requestUpdate() }
-            .onChange(of: provider.emboldenCap) { cap in
-                if embolden > cap { embolden = cap }
-                requestUpdate()
-            }
-        }
-    }
-
-    // MARK: 液态玻璃悬浮调节面板
-
-    /// 悬浮面板：展开为玻璃调节卡，折叠为小玻璃圆钮。
+    /// 展开为玻璃调节卡，折叠为小玻璃圆钮。
     /// 长按拖动只挂在顶部把手行（折叠时挂在圆钮）上，面板其余区域
     /// 不挂拖动手势，滑杆/输入框/折叠按钮完全自由，不被手势抢占。
-    private func floatingPanel(containerSize: CGSize) -> some View {
+    var body: some View {
         Group {
             if controlsExpanded {
                 VStack(alignment: .leading, spacing: 6) {
-                    panelHandle(containerSize: containerSize)
+                    panelHandle
                     controls
                 }
                 .padding(.horizontal, 12)
@@ -156,16 +105,12 @@ struct PreviewView: View {
                             controlsExpanded = true
                         }
                     }
-                    .gesture(panelDragGesture(containerSize: containerSize))
+                    .gesture(panelDragGesture)
             }
         }
-        .scaleEffect(panelDragging ? 1.03 : 1.0)
-        .shadow(color: .black.opacity(panelDragging ? 0.32 : 0.20),
-                radius: panelDragging ? 26 : 18, x: 0, y: 10)
+        .shadow(color: .black.opacity(0.20), radius: 18, x: 0, y: 10)
         .offset(x: CGFloat(panelOffsetX) + panelDragTranslation.width,
                 y: -14 + CGFloat(panelOffsetY) + panelDragTranslation.height)
-        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: panelDragging)
-        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: controlsExpanded)
     }
 
     /// 液态玻璃质感：超薄材质模糊 + 白色渐变描边 + 内侧高光。
@@ -187,7 +132,7 @@ struct PreviewView: View {
 
     /// 面板顶部把手行：左侧胶囊+标题区域是唯一可长按拖动的区域
     /// （触摸区高度 28、矩形 contentShape），右侧折叠按钮在手势区外、完全自由。
-    private func panelHandle(containerSize: CGSize) -> some View {
+    private var panelHandle: some View {
         HStack(spacing: 8) {
             HStack(spacing: 8) {
                 Capsule()
@@ -200,7 +145,7 @@ struct PreviewView: View {
             }
             .frame(maxWidth: .infinity, minHeight: 28)
             .contentShape(Rectangle())
-            .gesture(panelDragGesture(containerSize: containerSize))
+            .gesture(panelDragGesture)
             Button {
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                     controlsExpanded = false
@@ -218,8 +163,8 @@ struct PreviewView: View {
 
     /// 长按后才激活的拖动手势。只挂在把手行与折叠圆钮上，
     /// 不挂面板整体，避免 sequenced 手势抢占滑杆/输入框的触摸。
-    private func panelDragGesture(containerSize: CGSize) -> some Gesture {
-        LongPressGesture(minimumDuration: 0.35)
+    private var panelDragGesture: some Gesture {
+        LongPressGesture(minimumDuration: 0.35, maximumDistance: 30)
             .sequenced(before: DragGesture(minimumDistance: 0))
             .onChanged { value in
                 switch value {
@@ -228,7 +173,7 @@ struct PreviewView: View {
                 case .second(true, let drag):
                     if !panelDragging {
                         panelDragging = true
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        haptic.impactOccurred()
                     }
                     if let drag {
                         panelDragTranslation = drag.translation
@@ -252,28 +197,6 @@ struct PreviewView: View {
                 panelDragTranslation = .zero
                 panelDragging = false
             }
-    }
-
-    private func syncProvider() {
-        provider.load(entry: store.selected, store: store)
-        requestUpdate()
-    }
-
-    private func requestUpdate() {
-        provider.update(entryID: store.selected?.id,
-                        emboldenPermille: embolden, text: allPreviewText)
-    }
-
-    private func header(_ entry: FontEntry) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(entry.displayName).font(.title3.bold())
-            Text("\(entry.family) · \(entry.subfamily) · 字重 \(entry.weight) · \(entry.glyphCount) 字形 · UPM \(entry.unitsPerEm)")
-                .font(.caption2).foregroundStyle(.secondary)
-            if !entry.postScriptName.isEmpty {
-                Text("PostScript: \(entry.postScriptName)")
-                    .font(.caption2).foregroundStyle(.secondary)
-            }
-        }
     }
 
     private var controls: some View {
@@ -341,6 +264,101 @@ struct PreviewView: View {
                         range: ClosedRange<Double>, step: Double) {
         let snapped = ((value.wrappedValue + delta) / step).rounded() * step
         value.wrappedValue = min(max(snapped, range.lowerBound), range.upperBound)
+    }
+
+}
+
+struct PreviewView: View {
+    @EnvironmentObject var store: FontStore
+    @StateObject private var provider = PreviewFontProvider()
+    @State private var text = "我爱的小字体预览 Abc123"
+    @State private var size: Double = 21
+    @State private var embolden: Double = 0      // ‰，真实轮廓加粗
+    @State private var lineSpacing: Double = 6   // pt，多行行距
+
+    /// 所有截图展示的字符集合，保证加粗子集全覆盖。
+    private var allPreviewText: String {
+        text + "12月30日星期三15:5418:12这个字体装上效果怎么样春江潮水连海平海上明月共潮生"
+            + "滟滟随波千万里何处春江无月明江流宛转绕芳甸月照花林皆似霰空里流霜不觉飞汀上白沙看不见"
+            + "设置飞行模式无线局域网蓝牙蜂窝网络通知声音与触感专注模式屏幕使用时间通用控制中心显示与亮度主屏幕辅助功能壁纸与搜索面容密码打开关闭已连接"
+            + "微信小明发送消息语音按住说话相册相机时钟天气地图照片备忘录音乐钱包健康文件图书播客新闻股票提醒事项日历信息邮件浏览器应用商店"
+            + "现在分钟前小时前昨天新消息会议提醒下午三点开会记得带上资料快递已到达驿站请及时取件"
+            + "春江花月夜张若虚作者阅读全文夜色温柔月光洒在江面上远处传来悠扬的笛声让人心旷神怡"
+            + "The quick brown fox jumps over the lazy dog 0123456789 VPN Siri ID 5G HomeWiFi"
+    }
+
+    var body: some View {
+        NavigationStack {
+            GeometryReader { geo in
+                ZStack(alignment: .bottom) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 28) {
+                            if let entry = store.selected {
+                                header(entry)
+                                    .padding(.horizontal, 16)
+
+                                screenshotSection("锁屏截图") { lockScreenShot }
+                                screenshotSection("微信聊天截图") { weChatShot }
+                                screenshotSection("设置截图") { settingsShot }
+                                screenshotSection("桌面截图") { homeScreenShot }
+                                screenshotSection("通知截图") { notificationShot }
+                                screenshotSection("文章截图") { articleShot }
+                            } else {
+                                Text("先到字体库导入字体，再回来预览。")
+                                    .foregroundStyle(.secondary)
+                                    .padding(.top, 40)
+                                    .padding(.horizontal, 16)
+                            }
+                        }
+                        .padding(.top, 8)
+                        // 底部留白，避免最后一张截图被悬浮面板挡住看不全
+                        .padding(.bottom, 150)
+                    }
+                    // 液态玻璃悬浮调节面板：浮在截图上方，不挤压预览布局
+                    if store.selected != nil {
+                        FloatingPanelView(text: $text, size: $size,
+                                          embolden: $embolden,
+                                          lineSpacing: $lineSpacing,
+                                          provider: provider,
+                                          containerSize: geo.size)
+                    }
+                }
+            }
+            .navigationTitle("预览")
+            .onAppear { syncProvider() }
+            .onChange(of: store.selectedID) { _ in
+                embolden = 0
+                syncProvider()
+            }
+            .onChange(of: embolden) { _ in requestUpdate() }
+            .onChange(of: text) { _ in requestUpdate() }
+            .onChange(of: provider.emboldenCap) { cap in
+                if embolden > cap { embolden = cap }
+                requestUpdate()
+            }
+        }
+    }
+
+    private func syncProvider() {
+        provider.load(entry: store.selected, store: store)
+        requestUpdate()
+    }
+
+    private func requestUpdate() {
+        provider.update(entryID: store.selected?.id,
+                        emboldenPermille: embolden, text: allPreviewText)
+    }
+
+    private func header(_ entry: FontEntry) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(entry.displayName).font(.title3.bold())
+            Text("\(entry.family) · \(entry.subfamily) · 字重 \(entry.weight) · \(entry.glyphCount) 字形 · UPM \(entry.unitsPerEm)")
+                .font(.caption2).foregroundStyle(.secondary)
+            if !entry.postScriptName.isEmpty {
+                Text("PostScript: \(entry.postScriptName)")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+        }
     }
 
     /// 当前预览字体缩放到指定字号；尚未就绪时回退系统字体。
