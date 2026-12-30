@@ -12,6 +12,8 @@ targets:
     sources:
       - Sources
       - Assets.xcassets
+    resources:
+      - Assets.xcassets
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.ifont

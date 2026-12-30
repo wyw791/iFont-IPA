@@ -167,15 +167,14 @@ struct ConvertView: View {
                     .font(.subheadline).foregroundStyle(theme.muted)
                     .padding(.vertical, 12)
             } else {
-                Text(options.previewText.isEmpty ? "预览" : options.previewText)
+                // 必须是多行单个 Text，lineSpacing 才生效（单行文本拖行距看不出变化）
+                Text((options.previewText.isEmpty ? "预览" : options.previewText)
+                     + "\n" + PreviewTexts.sampleLine
+                     + "\n" + PreviewTexts.sampleLine2)
                     .font(previewFont)
                     .lineSpacing(PreviewEngine.baseSize * CGFloat(options.linePct / 100))
                     .foregroundStyle(theme.text)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Text(PreviewTexts.sampleLine)
-                    .font(previewFont)
-                    .lineSpacing(PreviewEngine.baseSize * CGFloat(options.linePct / 100))
-                    .foregroundStyle(theme.text)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

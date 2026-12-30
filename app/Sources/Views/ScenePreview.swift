@@ -4,6 +4,7 @@ import CoreText
 /// 多场景预览固定文案（同时用于预览子集字形收集）。
 enum PreviewTexts {
     static let sampleLine = "春江潮水连海平"
+    static let sampleLine2 = "海上明月共潮生"
     static let lockDate = "12月30日 星期三"
     static let lockTime = "9:41"
     static let chatMine = "新字体装好了，看看效果怎么样？"
@@ -13,7 +14,7 @@ enum PreviewTexts {
     static let notificationBody = "字体转换完成，PingFang.ttc 已导出"
 
     static var allSceneText: String {
-        sampleLine + lockDate + lockTime + chatMine + chatOther
+        sampleLine + sampleLine2 + lockDate + lockTime + chatMine + chatOther
             + settingsRows.joined() + notificationTitle + notificationBody
             + "0123456789:·"
     }
