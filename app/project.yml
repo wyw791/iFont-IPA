@@ -14,6 +14,7 @@ targets:
       - Assets.xcassets
     resources:
       - Assets.xcassets
+      - Templates.json
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.ifont

@@ -62,6 +62,8 @@ python3 validate.py PingFang.ttc preview.png
 - 本项目基于开源项目 [huami1314/iFont](https://github.com/huami1314/iFont)
   （作者 huami1314 / @huamidev）的转换管线思路开发，
   遵循 **GPLv3**：保留原作者信息，修改后源码须公开，见 `LICENSE`。
+  转换模板 `app/Templates.json`（232 个 PingFang 面模板）源自原项目
+  `templates.js`，同属 GPLv3 分发。
 - 原项目 `templates.js` 中的 name 表数据提取自 Apple 系统字体
   （含 “Apple Inc internal use only. Do not distribute.” 字样），
   **本工程不复制、不分发该数据**，name 表按家族/子族名称程序化生成。

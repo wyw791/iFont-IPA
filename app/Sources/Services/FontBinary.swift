@@ -498,8 +498,8 @@ enum FontBinary {
             ("ultralight", "ultralight"), ("extralight", "ultralight"),
             ("thin", "thin"), ("light", "light"),
             ("semibold", "semibold"), ("demibold", "semibold"),
-            ("medium", "medium"), ("bold", "bold"),
-            ("heavy", "heavy"), ("extrabold", "heavy"), ("black", "heavy"),
+            ("medium", "medium"), ("extrabold", "heavy"), ("ultrabold", "heavy"),
+            ("bold", "bold"), ("heavy", "heavy"), ("black", "heavy"),
             ("regular", "regular"), ("default", "regular"),
         ]
         for (kw, cat) in keywords where s.contains(kw) { return cat }
@@ -786,6 +786,7 @@ extension FontBinary {
                case .simple(let points, let endPts) = parseGlyph(bytes: bytes, face: face, gid: gid) {
                 let emboldened = emboldenPoints(points, endPts: endPts, strength: strength)
                 glyf.append(encodeSimpleGlyph(points: emboldened, endPts: endPts))
+                while glyf.count % 4 != 0 { glyf.append(0) }   // 字形 4 字节对齐
             } else {
                 glyf.append(contentsOf: bytes[range])
                 while glyf.count % 4 != 0 { glyf.append(0) }
@@ -927,7 +928,7 @@ extension FontBinary {
         }
         var out = Data(count: offset)
         out.replaceSubrange(0..<4, with: Array("ttcf".utf8))
-        out.setU16BE(1, at: 4)   // majorVersion 1.0（Python 核心写 2.0 但无 DSIG 字段区，iOS 可能更严格，改 1.0）
+        out.setU16BE(2, at: 4)   // majorVersion 2.0，与原作者 buildTTC 一致
         out.setU16BE(0, at: 6)
         out.setU32BE(UInt32(numFaces), at: 8)
         for (i, dirOff) in dirOffsets.enumerated() {
@@ -1001,16 +1002,21 @@ extension FontBinary {
     }
 }
 
-// MARK: - PingFang 模板清单（templates.py 移植）
+// MARK: - PingFang 模板清单（原作者 Templates.json 套用）
+//
+// 模板源自 huami1314/iFont（GPLv3，作者 huami1314 / @huamidev）：
+// 232 个模板（28 家族 × 子族），每面 name 表为真实 PingFang name 表原文
+// （含 .PingFang UI Text SC 前导点、.PingFangUITextSC-Regular PS 名、
+// 繁简本地化 nameID 16/17、20.0d21e3-compat 版本、27 条记录）。
+// 程序化生成的 name 表与系统期望不一致会导致转换字体不显示/部分界面
+// 不生效，故转换时整表套用模板原文，不再自行拼装。
 
 struct FaceTemplate {
-    let family: String
-    let typoFamily: String
+    let family: String        // 匿名家族名 SystemFont-01..28
     let subfamily: String
     let weightClass: Int
-    var postscriptName: String {
-        family.replacingOccurrences(of: " ", with: "") + "-" + subfamily
-    }
+    let fsType: Int
+    let nameData: Data        // 模板 name 表原文（nameB64 解码）
 }
 
 enum CompatLayer: String, CaseIterable {
@@ -1036,72 +1042,55 @@ enum CompatLayer: String, CaseIterable {
 }
 
 enum PingFangTemplates {
-    private static let subfamilies: [String: [(String, Int)]] = [
-        "ui": [("Regular", 400), ("Ultralight", 100), ("Thin", 200), ("Light", 300),
-               ("Medium", 500), ("Semibold", 600), ("Bold", 700), ("Heavy", 800),
-               ("Default", 400)],
-        "plain": [("Regular", 400), ("Ultralight", 100), ("Thin", 200), ("Light", 300),
-                  ("Medium", 500), ("Semibold", 600)],
-        "dot": [("Regular", 400), ("Ultralight", 100), ("Thin", 200), ("Light", 300),
-                ("Medium", 500), ("Semibold", 600), ("Bold", 700), ("Heavy", 800)],
-    ]
-
-    private static let subfamilyZH: [String: String] = [
-        "Regular": "常规体", "Ultralight": "极细体", "Thin": "纤细体",
-        "Light": "细体", "Medium": "中黑体", "Semibold": "中粗体",
-        "Bold": "粗体", "Heavy": "特粗体", "Default": "常规体",
-    ]
-
-    private static func modernFamilies() -> [(String, String, String)] {
-        var families: [(String, String, String)] = []
-        for kind in ["UI Text", "UI Display", "UI Watch Text", "UI Watch Display"] {
-            for (region, typo) in [("SC", "SC"), ("TC", "TC"), ("HK", "HK"), ("MO", "TC")] {
-                families.append((".PingFang \(kind) \(region)", ".PingFang \(typo)", "ui"))
-            }
-        }
-        for (region, typo) in [("SC", "SC"), ("TC", "TC"), ("HK", "HK"), ("MO", "TC")] {
-            families.append(("PingFang \(region)", "PingFang \(typo)", "plain"))
-        }
-        for (region, typo) in [("SC", "SC"), ("TC", "TC"), ("HK", "HK"), ("MO", "TC")] {
-            families.append((".PingFang \(region)", ".PingFang \(typo)", "dot"))
-        }
-        for (region, typo) in [("SC", "SC"), ("TC", "TC"), ("HK", "HK"), ("MO", "TC")] {
-            families.append((".PingFang Watch \(region)", ".PingFang \(typo)", "dot"))
-        }
-        return families
+    private struct RawTemplate: Decodable {
+        let family: String
+        let subfamily: String
+        let weightClass: Int
+        let fsType: Int
+        let nameB64: String
     }
 
-    private static let legacyFamilies: [(String, String, String)] = [
-        ("PingFang SC", "PingFang SC", "plain"),
-        ("PingFang TC", "PingFang TC", "plain"),
-        ("PingFang HK", "PingFang HK", "plain"),
-        (".PingFang SC", ".PingFang SC", "dot"),
-        (".PingFang TC", ".PingFang TC", "dot"),
-        (".PingFang HK", ".PingFang HK", "dot"),
+    /// iOS 9–17 的 42 面子集：PingFang SC/TC/HK（SystemFont-17/18/19，
+    /// 各 6 面）+ .PingFang SC/TC/HK（SystemFont-21/22/23，各 8 面），
+    /// 同样套模板 name 表原文。
+    private static let legacyFamilies: Set<String> = [
+        "SystemFont-17", "SystemFont-18", "SystemFont-19",
+        "SystemFont-21", "SystemFont-22", "SystemFont-23",
     ]
 
-    static func templates(for compat: CompatLayer) -> [FaceTemplate] {
-        let families = compat == .ios9_17 ? legacyFamilies : modernFamilies()
+    private static let loaded: Result<[FaceTemplate], FontError> = {
+        guard let url = Bundle.main.url(forResource: "Templates", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let raw = try? JSONDecoder().decode([RawTemplate].self, from: data),
+              raw.count == 232 else {
+            return .failure(.message("内置模板 Templates.json 缺失或损坏，无法转换"))
+        }
         var out: [FaceTemplate] = []
-        for (family, typo, kind) in families {
-            for (sub, weight) in subfamilies[kind] ?? [] {
-                out.append(FaceTemplate(family: family, typoFamily: typo,
-                                        subfamily: sub, weightClass: weight))
+        out.reserveCapacity(raw.count)
+        for t in raw {
+            guard let nameData = Data(base64Encoded: t.nameB64) else {
+                return .failure(.message("模板 \(t.family)/\(t.subfamily) 的 name 表解码失败"))
             }
+            out.append(FaceTemplate(family: t.family, subfamily: t.subfamily,
+                                    weightClass: t.weightClass, fsType: t.fsType,
+                                    nameData: nameData))
         }
-        return out
+        return .success(out)
+    }()
+
+    static func templates(for compat: CompatLayer) throws -> [FaceTemplate] {
+        let all = try loaded.get()
+        switch compat {
+        case .ios18_27:
+            return all
+        case .ios9_17:
+            let legacy = all.filter { legacyFamilies.contains($0.family) }
+            guard legacy.count == 42 else {
+                throw FontError.message("iOS 9–17 模板子集不完整（\(legacy.count)/42 面）")
+            }
+            return legacy
+        }
     }
 
-    static func nameTable(for tpl: FaceTemplate) -> Data {
-        FontBinary.buildNameTable(records: [
-            (1, tpl.family),
-            (2, tpl.subfamily),
-            (3, "\(tpl.family) \(tpl.subfamily); iFont-IPA rebuilt"),
-            (4, "\(tpl.family) \(tpl.subfamily)"),
-            (5, "1.000;iFont-IPA"),
-            (6, tpl.postscriptName),
-            (16, tpl.typoFamily),
-            (17, tpl.subfamily),
-        ], zhSubfamily: subfamilyZH[tpl.subfamily] ?? tpl.subfamily)
-    }
+    static func nameTable(for tpl: FaceTemplate) -> Data { tpl.nameData }
 }

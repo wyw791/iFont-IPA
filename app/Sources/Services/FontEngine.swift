@@ -221,9 +221,8 @@ enum FontEngine {
         guard b.count >= 64 else { return b }
         b.setU16BE(max(1, min(1000, weightClass)), at: 4)   // usWeightClass
         b.setU16BE(fsType, at: 8)                            // fsType
-        var fsSelection = b.u16BE(at: 62)
-        if weightClass >= 600 { fsSelection |= 0x20 } else { fsSelection &= ~0x20 }
-        b.setU16BE(fsSelection, at: 62)
+        // 与原作者 modifyOS2 一致：只改 usWeightClass/fsType，不动 fsSelection，
+        // 避免与模板 name 表的字重声明不一致导致系统匹配不到面、部分界面不显示。
         return b
     }
 
@@ -339,7 +338,7 @@ enum FontEngine {
             return (prepared.sfVersion, prepared.tables)
         }
 
-        let templates = PingFangTemplates.templates(for: compat)
+        let templates = try PingFangTemplates.templates(for: compat)
         var faces: [(sfVersion: UInt32, tables: [(String, TableBlob)])] = []
         faces.reserveCapacity(templates.count)
         for (i, tpl) in templates.enumerated() {
@@ -359,7 +358,8 @@ enum FontEngine {
                     faceTables.append((tag, TableBlob(PingFangTemplates.nameTable(for: tpl))))
                 } else if tag == "OS/2" {
                     faceTables.append((tag, TableBlob(patchOS2(blob.data,
-                                                                weightClass: tpl.weightClass))))
+                                                                weightClass: tpl.weightClass,
+                                                                fsType: tpl.fsType))))
                 } else {
                     faceTables.append((tag, blob))
                 }

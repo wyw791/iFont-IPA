@@ -53,6 +53,7 @@ enum CFFOutlines {
                     }
                     glyf.append(FontBinary.encodeSimpleGlyph(points: points,
                                                              endPts: outline.endPts))
+                    while glyf.count % 4 != 0 { glyf.append(0) }   // 字形 4 字节对齐
                     maxPoints = max(maxPoints, points.count)
                     maxContours = max(maxContours, outline.endPts.count)
                 }

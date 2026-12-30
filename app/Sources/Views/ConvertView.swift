@@ -14,6 +14,8 @@ struct ConvertView: View {
     @State private var showImporter = false
     @State private var showShare = false
     @State private var showExporter = false
+    @State private var showZipExporter = false
+    @State private var zipData: Data? = nil
     @State private var loadedEntryID: String? = nil
 
     private var face: FontFace? { appState.selectedFace }
@@ -337,6 +339,18 @@ struct ConvertView: View {
                             .background(theme.surface2, in: RoundedRectangle(cornerRadius: 14))
                             .foregroundStyle(theme.accent)
                     }
+                    Button {
+                        // 参考原作者的打包 ZIP 导出（stored 无压缩，TTC 本身已紧凑）
+                        if let data = try? Data(contentsOf: url) {
+                            zipData = ZipWriter.storedZip(name: report.outputName, data: data)
+                            showZipExporter = true
+                        }
+                    } label: {
+                        Label("导出 ZIP", systemImage: "archivebox")
+                            .font(.subheadline)
+                            .frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .foregroundStyle(theme.accent)
+                    }
                     Button { showShare = true } label: {
                         Label("分享", systemImage: "square.and.arrow.up")
                             .font(.subheadline)
@@ -357,6 +371,10 @@ struct ConvertView: View {
                       document: appState.lastResultURL.flatMap { try? Data(contentsOf: $0) }.map { ExportDocument(data: $0) },
                       contentType: .data,
                       defaultFilename: appState.lastReport?.outputName ?? "PingFang.ttc") { _ in }
+        .fileExporter(isPresented: $showZipExporter,
+                      document: zipData.map { ExportDocument(data: $0) },
+                      contentType: .zip,
+                      defaultFilename: (appState.lastReport?.outputName ?? "PingFang.ttc") + ".zip") { _ in }
         .sheet(isPresented: $showShare) {
             if let url = appState.lastResultURL {
                 ActivityView(items: [url])
@@ -388,5 +406,49 @@ struct ExportDocument: FileDocument {
     }
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         FileWrapper(regularFileWithContents: data)
+    }
+}
+
+/// 最小 ZIP 写入器（stored 无压缩，单文件），供"导出 ZIP"使用。
+enum ZipWriter {
+    static func storedZip(name: String, data: Data) -> Data {
+        let nameBytes = Array(name.utf8)
+        let crc = crc32(data)
+        var out = Data()
+        func u16(_ v: Int) { out.append(UInt8(v & 0xFF)); out.append(UInt8((v >> 8) & 0xFF)) }
+        func u32(_ v: UInt32) {
+            for i in 0..<4 { out.append(UInt8((v >> (8 * i)) & 0xFF)) }
+        }
+        // local file header
+        u32(0x04034b50); u16(20); u16(0x0800); u16(0)   // version, UTF-8 flag, stored
+        u16(0); u16(0x21)                                // time, date (1980-01-01)
+        u32(crc); u32(UInt32(data.count)); u32(UInt32(data.count))
+        u16(nameBytes.count); u16(0)
+        out.append(contentsOf: nameBytes)
+        out.append(data)
+        // central directory
+        let cdStart = out.count
+        u32(0x02014b50); u16(20); u16(20); u16(0x0800); u16(0)
+        u16(0); u16(0x21)
+        u32(crc); u32(UInt32(data.count)); u32(UInt32(data.count))
+        u16(nameBytes.count); u16(0); u16(0); u16(0); u16(0)
+        u32(0); u32(0)
+        out.append(contentsOf: nameBytes)
+        // end of central directory
+        u32(0x06054b50); u16(0); u16(0); u16(1); u16(1)
+        u32(UInt32(out.count - cdStart)); u32(UInt32(cdStart)); u16(0)
+        return out
+    }
+
+    private static func crc32(_ data: Data) -> UInt32 {
+        var table = [UInt32](repeating: 0, count: 256)
+        for i in 0..<256 {
+            var c = UInt32(i)
+            for _ in 0..<8 { c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1 }
+            table[i] = c
+        }
+        var crc: UInt32 = 0xFFFFFFFF
+        for b in data { crc = table[Int((crc ^ UInt32(b)) & 0xFF)] ^ (crc >> 8) }
+        return crc ^ 0xFFFFFFFF
     }
 }
