@@ -1,6 +1,7 @@
 import SwiftUI
 import CoreText
 import UIKit
+import UniformTypeIdentifiers
 
 /// 转换页：预览优先（B）+ 四步流程进度（A）。
 /// 预览用处理后真实字形渲染：大小百分比缩放、行距实时行高、
@@ -12,6 +13,7 @@ struct ConvertView: View {
     @State private var options = ConvertOptions()
     @State private var showImporter = false
     @State private var showShare = false
+    @State private var showExporter = false
     @State private var loadedEntryID: String? = nil
 
     private var face: FontFace? { appState.selectedFace }
@@ -306,14 +308,20 @@ struct ConvertView: View {
                     ForEach(report.notes, id: \.self) { note in
                         Text(note).font(.caption).foregroundStyle(theme.muted)
                     }
-                    Button { showShare = true } label: {
-                        Label("导出 / 分享 \(report.outputName)", systemImage: "square.and.arrow.up")
+                    Button { showExporter = true } label: {
+                        Label("保存 \(report.outputName) 到文件", systemImage: "folder")
                             .font(.headline)
                             .frame(maxWidth: .infinity).padding(.vertical, 12)
                             .background(theme.surface2, in: RoundedRectangle(cornerRadius: 14))
                             .foregroundStyle(theme.accent)
                     }
-                    Text("已保存到 App 的 Exports 目录，可通过分享存到“文件”。")
+                    Button { showShare = true } label: {
+                        Label("分享", systemImage: "square.and.arrow.up")
+                            .font(.subheadline)
+                            .frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .foregroundStyle(theme.accent)
+                    }
+                    Text("已保存到 App 的 Exports 目录，也可在“文件”App 里直接找到。")
                         .font(.caption2).foregroundStyle(theme.muted)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -324,6 +332,10 @@ struct ConvertView: View {
             Text("iOS 27 无巨魔时：证书版转换导出后，用 Facet 替换。")
                 .font(.caption).foregroundStyle(theme.muted)
         }
+        .fileExporter(isPresented: $showExporter,
+                      document: appState.lastResultURL.flatMap { try? Data(contentsOf: $0) }.map { ExportDocument(data: $0) },
+                      contentType: .data,
+                      defaultFilename: appState.lastReport?.outputName ?? "PingFang.ttc") { _ in }
         .sheet(isPresented: $showShare) {
             if let url = appState.lastResultURL {
                 ActivityView(items: [url])
@@ -336,7 +348,24 @@ struct ConvertView: View {
 struct ActivityView: UIViewControllerRepresentable {
     let items: [Any]
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+        let vc = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        // 崩溃日志显示隔空投送图标渲染在部分设备上崩溃，排除它
+        vc.excludedActivityTypes = [.airDrop]
+        return vc
     }
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+
+/// fileExporter 用的文档包装（绕开分享面板保存到“文件”）。
+struct ExportDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.data] }
+    var data: Data
+    init(data: Data) { self.data = data }
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
+    }
 }
