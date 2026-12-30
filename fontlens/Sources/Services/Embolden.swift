@@ -346,6 +346,28 @@ enum FontBinary {
         return cmap
     }
 
+    /// 确保 hhea/OS2 垂直度量覆盖 head 全局 bbox（只扩不缩，与合并版
+    /// FontEngine.ensureMetricCoverage 一致）。源字体/转换产物度量可能
+    /// 比 bbox 紧（黄白熊 descent -63 < yMin -88），行盒按度量算时
+    /// 字形上下会被裁，预览前先撑开到 bbox。
+    static func ensureMetricCoverage(head: Data, hhea: inout Data?, os2: inout Data?) {
+        guard head.count >= 44 else { return }
+        let yMin = head.i16BE(at: 38)
+        let yMax = head.i16BE(at: 42)
+        if var h = hhea, h.count >= 10 {
+            if h.i16BE(at: 4) < yMax { h.setI16BE(yMax, at: 4) }          // ascent
+            if h.i16BE(at: 6) > yMin { h.setI16BE(yMin, at: 6) }          // descent
+            hhea = h
+        }
+        if var o = os2, o.count >= 78 {
+            if o.i16BE(at: 68) < yMax { o.setI16BE(yMax, at: 68) }        // sTypoAscender
+            if o.i16BE(at: 70) > yMin { o.setI16BE(yMin, at: 70) }        // sTypoDescender
+            if o.u16BE(at: 74) < yMax { o.setU16BE(max(0, yMax), at: 74) } // usWinAscent
+            if o.u16BE(at: 76) < -yMin { o.setU16BE(max(0, -yMin), at: 76) } // usWinDescent
+            os2 = o
+        }
+    }
+
     /// 生成单面 SFNT 预览数据。permille=0 或 CFF/可变时返回原面数据；
     /// glyf 时只加粗 text 涉及字形（真实轮廓外扩，与 iFont 同管线）。
     static func previewFontData(parsed: ParsedFace,
@@ -367,6 +389,18 @@ enum FontBinary {
                     head.setI16BE(1, at: 50)  // indexToLocFormat=long
                     return (tag, head)
                 }
+                return (tag, data)
+            }
+        }
+        // 预览防裁切：度量撑开到覆盖 bbox（转换产物/源字体度量偏紧时，
+        // SwiftUI 按 ascent+descent 算行盒会切掉字形上下）。
+        if let head = tables.first(where: { $0.0 == "head" })?.1 {
+            var hhea = tables.first(where: { $0.0 == "hhea" })?.1
+            var os2 = tables.first(where: { $0.0 == "OS/2" })?.1
+            ensureMetricCoverage(head: head, hhea: &hhea, os2: &os2)
+            tables = tables.map { (tag, data) in
+                if tag == "hhea", let hhea = hhea { return (tag, hhea) }
+                if tag == "OS/2", let os2 = os2 { return (tag, os2) }
                 return (tag, data)
             }
         }

@@ -1,6 +1,5 @@
 import SwiftUI
 import PhotosUI
-import UniformTypeIdentifiers
 
 struct RecognizeView: View {
     @EnvironmentObject var store: FontStore
@@ -73,27 +72,43 @@ struct RecognizeView: View {
                 .padding(16)
             }
             .navigationTitle("识字体")
-            .fileImporter(isPresented: $showImageImporter,
-                          allowedContentTypes: [.image],
-                          allowsMultipleSelection: false) { result in
-                if case .success(let urls) = result, let url = urls.first {
-                    let scoped = url.startAccessingSecurityScopedResource()
-                    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                    if let data = try? Data(contentsOf: url),
-                       let image = UIImage(data: data) {
-                        analyze(image)
-                    }
-                }
+            // 从文件选截图走 UIKit UIDocumentPicker + asCopy（见
+            // FontPicker.screenshotImporter），不用 SwiftUI fileImporter，
+            // 避免证书版选图点「打开」无回调。
+            .screenshotImporter(isPresented: $showImageImporter) { url in
+                loadScreenshot(from: url)
             }
             .onChange(of: photoItem) { item in
                 guard let item = item else { return }
                 Task {
-                    if let data = try? await item.loadTransferable(type: Data.self),
-                       let image = UIImage(data: data) {
-                        await MainActor.run { analyze(image) }
+                    let data = try? await item.loadTransferable(type: Data.self)
+                    await MainActor.run {
+                        // 清空选择，同一张截图下次还能再选。
+                        photoItem = nil
+                        if let data = data, let image = UIImage(data: data) {
+                            analyze(image)
+                        } else {
+                            status = "相册截图读取失败，请换一张或改用「从文件导入」。"
+                        }
                     }
                 }
             }
+        }
+    }
+
+    /// asCopy 回调的 URL 已在沙盒内，直接读图；失败给出明确提示，
+    /// 不再像旧 fileImporter 那样静默无反应。
+    private func loadScreenshot(from url: URL) {
+        do {
+            let data = try Data(contentsOf: url)
+            guard let image = UIImage(data: data) else {
+                status = "所选文件不是可识别的图片（\(url.lastPathComponent)），请换一张截图。"
+                return
+            }
+            // 等选择器 sheet 收起后再进入识别，避免状态更新与关闭动画打架。
+            DispatchQueue.main.async { analyze(image) }
+        } catch {
+            status = "截图读取失败：\(error.localizedDescription)"
         }
     }
 

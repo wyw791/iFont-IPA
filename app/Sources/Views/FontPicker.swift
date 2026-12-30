@@ -38,8 +38,35 @@ extension View {
     }
 }
 
+extension View {
+    /// 识字体页从「文件」选截图。同样弃用 SwiftUI fileImporter：
+    /// 证书版沙盒下选图点「打开」可能无回调，改 UIKit
+    /// UIDocumentPickerViewController + asCopy，系统先把图片拷贝进
+    /// App 沙盒再回调，回调里可直接读文件，无需 security-scoped 授权。
+    /// 相册入口仍由 RecognizeView 的 PhotosPicker（系统 PHPicker）承担。
+    func screenshotImporter(isPresented: Binding<Bool>,
+                            onPick: @escaping (URL) -> Void) -> some View {
+        sheet(isPresented: isPresented) {
+            FontDocumentPicker(
+                contentTypes: [.image, .png, .jpeg, .heic, .heif,
+                               .tiff, .bmp, .gif, .webP],
+                allowsMultipleSelection: false,
+                onPick: { urls in
+                    isPresented.wrappedValue = false
+                    if let url = urls.first { onPick(url) }
+                },
+                onCancel: {
+                    isPresented.wrappedValue = false
+                })
+                .ignoresSafeArea()
+        }
+    }
+}
+
 /// UIDocumentPickerViewController 的 SwiftUI 包装（asCopy 模式）。
 struct FontDocumentPicker: UIViewControllerRepresentable {
+    var contentTypes: [UTType] = FontFileTypes.all
+    var allowsMultipleSelection = true
     var onPick: ([URL]) -> Void
     var onCancel: () -> Void
 
@@ -47,8 +74,8 @@ struct FontDocumentPicker: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(
-            forOpeningContentTypes: FontFileTypes.all, asCopy: true)
-        picker.allowsMultipleSelection = true
+            forOpeningContentTypes: contentTypes, asCopy: true)
+        picker.allowsMultipleSelection = allowsMultipleSelection
         picker.delegate = context.coordinator
         return picker
     }

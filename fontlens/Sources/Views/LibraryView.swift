@@ -47,6 +47,19 @@ struct LibraryView: View {
                         }
                     }
                 }
+                if !store.importLog.isEmpty {
+                    Section {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("导入诊断（最近一次）")
+                                .font(.caption2.bold()).foregroundStyle(.secondary)
+                            Text(store.importLog)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
             }
             .navigationTitle("字体库 (\(store.entries.count))")
             .toolbar {
@@ -54,17 +67,17 @@ struct LibraryView: View {
                     Button {
                         showImporter = true
                     } label: {
-                        Label("导入", systemImage: "plus")
+                        Label(store.isImporting
+                              ? (store.importStage.isEmpty
+                                 ? "导入中…" : store.importStage)
+                              : "导入",
+                              systemImage: "plus")
+                            .lineLimit(1)
                     }
+                    .disabled(store.isImporting)
                 }
             }
-            .fileImporter(isPresented: $showImporter,
-                          allowedContentTypes: ImportTypes.fontsAndZip,
-                          allowsMultipleSelection: true) { result in
-                if case .success(let urls) = result {
-                    store.importFiles(urls)
-                }
-            }
+            .fontImporter(isPresented: $showImporter, store: store)
             .alert("提示", isPresented: messageBinding) {
                 Button("好", role: .cancel) { store.message = nil }
             } message: {
