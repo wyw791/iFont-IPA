@@ -22,8 +22,8 @@ struct ConvertOptions: Codable, Equatable {
     var mode: String = WeightMode.dual.rawValue
     var compatAuto: Bool = true
     var compatManual: String = CompatLayer.ios9_17.rawValue
-    var sizePct: Double = 0             // -30...30
-    var linePct: Double = 0             // -50...100
+    var sizePct: Double = 0             // -60...80
+    var linePct: Double = 0             // -80...200
     var emboldenPermille: Double = 0    // -thinCap...cap（负值真实内缩变细，动态钳制）
     var previewText: String = "我爱的小字体预览 Abc123"
 
@@ -235,17 +235,17 @@ enum FontEngine {
         -> (data: Data, report: ConvertReport) {
         let compat = options.compat
         let mode = options.weightMode
-        guard (-30...30).contains(options.sizePct) else {
-            throw FontError.message("大小超出范围 [-30%, 30%]")
+        guard (-60...80).contains(options.sizePct) else {
+            throw FontError.message("大小超出范围 [-60%, 80%]")
         }
-        guard (-50...100).contains(options.linePct) else {
-            throw FontError.message("行距超出范围 [-50%, 100%]")
+        guard (-80...200).contains(options.linePct) else {
+            throw FontError.message("行距超出范围 [-80%, 200%]")
         }
-        guard options.emboldenPermille >= -16 else {
-            throw FontError.message("变细幅度超出范围（最多内缩 16‰），请调小后再转换")
+        guard options.emboldenPermille >= -24 else {
+            throw FontError.message("变细幅度超出范围（最多内缩 24‰），请调小后再转换")
         }
-        guard options.emboldenPermille <= 48 else {
-            throw FontError.message("加粗幅度超出范围（最多外扩 48‰），请调小后再转换")
+        guard options.emboldenPermille <= 72 else {
+            throw FontError.message("加粗幅度超出范围（最多外扩 72‰），请调小后再转换")
         }
 
         // 源字重分类：TTC 跳过隐藏家族（与 Python 核心一致）

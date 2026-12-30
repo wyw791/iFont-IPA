@@ -25,8 +25,19 @@ struct FontEntry: Codable, Identifiable, Equatable {
     var options: ConvertOptions
     var faceIndex: Int? = nil
     var postScriptName: String? = nil
+    /// 导入来源包名（zip / 文件夹 / 单个字体文件名），字体库按包分组管理。
+    /// 可选字段兼容旧 index.json：旧条目无此字段时按原文件名归组。
+    var sourcePackage: String? = nil
 
     var faceIndexValue: Int { faceIndex ?? 0 }
+
+    /// 分组包名：新导入用记录的来源包（嵌套 zip 记最外层包名）；
+    /// 旧条目回退到导入时的文件名（取最后一段，去掉包内路径）。
+    var packageName: String {
+        if let pkg = sourcePackage, !pkg.isEmpty { return pkg }
+        let name = (originalName as NSString).lastPathComponent
+        return name.isEmpty ? fileName : name
+    }
 
     var weightLabel: String {
         switch weightClass {
@@ -70,6 +81,7 @@ extension FontEntry {
             ?? ConvertOptions()
         faceIndex = try c.decodeIfPresent(Int.self, forKey: .faceIndex)
         postScriptName = try c.decodeIfPresent(String.self, forKey: .postScriptName)
+        sourcePackage = try c.decodeIfPresent(String.self, forKey: .sourcePackage)
     }
 
 }
@@ -215,7 +227,10 @@ final class AppState: ObservableObject {
         guard !urls.isEmpty else { return }
         isImporting = true
         importMessage = nil
-        let existingKeys = Set(entries.map { "\($0.originalName)|\($0.fileBytes)" })
+        // 去重键带包名：同一包重复导入跳过，不同包里的同名字体各自保留、按包管理
+        let existingKeys = Set(entries.map {
+            "\($0.packageName)|\($0.originalName)|\($0.fileBytes)"
+        })
         queue.async { [weak self] in
             guard let self = self else { return }
             var newEntries: [FontEntry] = []
@@ -235,7 +250,8 @@ final class AppState: ObservableObject {
                         for case let f as URL in en {
                             if let d = try? Data(contentsOf: f) {
                                 self.collectFontData(
-                                    d, name: f.lastPathComponent, depth: 0,
+                                    d, name: f.lastPathComponent,
+                                    package: url.lastPathComponent, depth: 0,
                                     seen: &seen, seenKeys: &seenKeys,
                                     newEntries: &newEntries,
                                     firstParsed: &firstParsed,
@@ -250,7 +266,8 @@ final class AppState: ObservableObject {
                     continue
                 }
                 self.collectFontData(
-                    data, name: url.lastPathComponent, depth: 0,
+                    data, name: url.lastPathComponent,
+                    package: url.lastPathComponent, depth: 0,
                     seen: &seen, seenKeys: &seenKeys,
                     newEntries: &newEntries,
                     firstParsed: &firstParsed, firstFileName: &firstFileName)
@@ -290,7 +307,10 @@ final class AppState: ObservableObject {
     }
 
     /// 按文件头魔数识别，不依赖扩展名；zip 递归（含嵌套 zip，上限 3 层）。
-    private func collectFontData(_ data: Data, name: String, depth: Int,
+    /// package 为最外层导入来源名（zip/文件夹/单文件名），递归时原样传递，
+    /// 嵌套 zip 内的字体也归到最外层包名下分组。
+    private func collectFontData(_ data: Data, name: String, package: String,
+                                 depth: Int,
                                  seen: inout [String],
                                  seenKeys: inout Set<String>,
                                  newEntries: inout [FontEntry],
@@ -311,7 +331,8 @@ final class AppState: ObservableObject {
             let entriesInZip = ZipReader.entries(in: data)
             if entriesInZip.isEmpty { seen.append(name + "(zip 解析为空)") }
             for entry in entriesInZip {
-                collectFontData(entry.data, name: entry.path, depth: depth + 1,
+                collectFontData(entry.data, name: entry.path, package: package,
+                                depth: depth + 1,
                                 seen: &seen, seenKeys: &seenKeys,
                                 newEntries: &newEntries,
                                 firstParsed: &firstParsed,
@@ -320,7 +341,7 @@ final class AppState: ObservableObject {
             return
         }
         if isFont {
-            let n = addFontEntries(data: data, sourceName: name,
+            let n = addFontEntries(data: data, sourceName: name, package: package,
                                    seenKeys: &seenKeys, newEntries: &newEntries,
                                    firstParsed: &firstParsed,
                                    firstFileName: &firstFileName)
@@ -331,12 +352,12 @@ final class AppState: ObservableObject {
     }
 
     /// 解析字体并生成条目（TTC 每面一条、共享文件）；同名同大小视为已在库中跳过。
-    private func addFontEntries(data: Data, sourceName: String,
+    private func addFontEntries(data: Data, sourceName: String, package: String,
                                 seenKeys: inout Set<String>,
                                 newEntries: inout [FontEntry],
                                 firstParsed: inout ParsedFont?,
                                 firstFileName: inout String?) -> Int {
-        let key = "\(sourceName)|\(data.count)"
+        let key = "\(package)|\(sourceName)|\(data.count)"
         if seenKeys.contains(key) { return 0 }
         guard let parsedFont = try? FontBinary.parse(data: data),
               !parsedFont.faces.isEmpty else { return 0 }
@@ -360,7 +381,8 @@ final class AppState: ObservableObject {
                 isVariable: face.isVariable, faceCount: parsedFont.faces.count,
                 fileBytes: data.count, addedAt: Date(), options: ConvertOptions(),
                 faceIndex: i,
-                postScriptName: face.postscriptName.isEmpty ? nil : face.postscriptName))
+                postScriptName: face.postscriptName.isEmpty ? nil : face.postscriptName,
+                sourcePackage: package))
         }
         if firstParsed == nil {
             firstParsed = parsedFont
@@ -421,18 +443,29 @@ final class AppState: ObservableObject {
     }
 
     func delete(id: String) {
-        guard let entry = entries.first(where: { $0.id == id }) else { return }
-        // 同一文件的多面一起删（与 FontLens 行为一致）
-        let sameFileIDs = Set(entries.filter { $0.fileName == entry.fileName }
+        delete(ids: [id])
+    }
+
+    /// 批量删除（多选删除 / 整组删除共用）：选中任一面即删其整个文件
+    /// （同文件多面一起删，与单删行为一致），只存一次 index。
+    func delete(ids: Set<String>) {
+        let targets = entries.filter { ids.contains($0.id) }
+        guard !targets.isEmpty else { return }
+        let fileNames = Set(targets.map { $0.fileName })
+        let removedIDs = Set(entries.filter { fileNames.contains($0.fileName) }
             .map { $0.id })
-        FontRender.invalidate(fileName: entry.fileName)
+        for fileName in fileNames {
+            FontRender.invalidate(fileName: fileName)
+            missingCache = missingCache.filter {
+                !$0.key.hasPrefix(fileName + "|")
+            }
+            try? FileManager.default.removeItem(
+                at: Self.fontsURL.appendingPathComponent(fileName))
+        }
         CFFOutlines.clearCache()
-        missingCache = missingCache.filter { !$0.key.hasPrefix(entry.fileName + "|") }
-        try? FileManager.default.removeItem(
-            at: Self.fontsURL.appendingPathComponent(entry.fileName))
-        entries.removeAll { $0.fileName == entry.fileName }
+        entries.removeAll { fileNames.contains($0.fileName) }
         saveIndex()
-        if let sel = selectedID, sameFileIDs.contains(sel) {
+        if let sel = selectedID, removedIDs.contains(sel) {
             parsed = nil
             parsedEntryID = nil
             parsedFileName = nil
@@ -441,6 +474,12 @@ final class AppState: ObservableObject {
             parsedVersion += 1
             if let first = entries.first { select(id: first.id) }
         }
+    }
+
+    /// 整组删除某个导入包的全部字体面。
+    func deletePackage(_ packageName: String) {
+        delete(ids: Set(entries.filter { $0.packageName == packageName }
+            .map { $0.id }))
     }
 
     /// 更新当前字体的调整参数并持久化（字体库记住上次参数）。

@@ -111,9 +111,11 @@ private struct FloatingPanelView: View {
             }
         }
         .shadow(color: .black.opacity(0.20), radius: 18, x: 0, y: 10)
-        // 固定锚定右下角（距右/下边缘 14），无拖动、无偏移
+        // 固定锚定右下角，无拖动、无偏移。底部让出 TabBar 高度 + 14 间距：
+        // 页面内容会延伸到自定义 TabBar 下方，只留 14 会让圆钮/展开面板
+        // 被 TabBar 遮住一半（真机反馈），故整体上移确保完全可见可点。
         .padding(.trailing, 14)
-        .padding(.bottom, 14)
+        .padding(.bottom, AppLayout.tabBarHeight + 14)
     }
 
     /// 液态玻璃质感：主题半透明渐变底色 + 高光描边，无实时模糊，6 主题贯穿。
@@ -173,13 +175,13 @@ private struct FloatingPanelView: View {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .stroke(theme.line, lineWidth: 0.6)
                 )
-            sliderRow(title: "字号", value: $size, range: 10...34, step: 1,
+            sliderRow(title: "字号", value: $size, range: 6...48, step: 1,
                       buttonStep: 1, display: "\(Int(size))")
             // CFF 与 glyf 同一 ‰ 滑杆：CFF 轮廓转 glyf 后真实外扩/内缩
             sliderRow(title: "粗细", value: $embolden,
                       range: -provider.thinCap...max(0.5, provider.emboldenCap), step: 0.5,
                       buttonStep: 0.5, interactive: provider.weightAdjustable,
-                      display: String(format: "+%.1f‰", embolden))
+                      display: String(format: "%+.1f‰", embolden))
                 .disabled(!provider.weightAdjustable)
                 .opacity(provider.weightAdjustable ? 1 : 0.4)
             if provider.outlineType == "CFF" && !provider.isVariable
@@ -197,7 +199,7 @@ private struct FloatingPanelView: View {
                     .font(.caption2).foregroundStyle(theme.muted)
             }
             // 行距单位为 pt，±1pt 约等于行高比 ±0.05；负值收紧行高
-            sliderRow(title: "行距", value: $lineSpacing, range: -12...24, step: 1,
+            sliderRow(title: "行距", value: $lineSpacing, range: -20...40, step: 1,
                       buttonStep: 1, display: "\(Int(lineSpacing))")
         }
     }
@@ -227,7 +229,8 @@ private struct FloatingPanelView: View {
                 else { adjust(value, by: buttonStep, range: range, step: step ?? buttonStep) }
             }
             Text(display).font(.caption.monospacedDigit()).foregroundStyle(theme.text)
-                .frame(width: 40, alignment: .trailing)
+                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: 44, alignment: .trailing)
         }
         .frame(height: 24)
     }
@@ -284,8 +287,8 @@ struct PreviewView: View {
                             }
                         }
                         .padding(.top, 8)
-                        // 底部留白，避免最后一张截图被悬浮面板挡住看不全
-                        .padding(.bottom, 90)
+                        // 底部留白，避免最后一张截图被悬浮面板/TabBar 挡住看不全
+                        .padding(.bottom, 90 + AppLayout.tabBarHeight)
                     }
                     // 滚动截图时自动折叠面板成小圆钮，减少遮挡预览区；
                     // simultaneous 与页面滚动共存，手势只挂 ScrollView，

@@ -1,5 +1,12 @@
 import SwiftUI
 
+/// 全局布局常量。自定义底部 TabBar 高度（图标+文字+内边距，不含安全区）：
+/// 悬浮圆钮/面板等覆盖层定位时须在底部额外让出这段高度，
+/// 否则会被 TabBar 遮挡（真机截图圆钮只露一半）。
+enum AppLayout {
+    static let tabBarHeight: CGFloat = 62
+}
+
 /// 6 套可切换主题（UI 定稿）。跟随系统时深色用曜石黑金、浅色用海盐蓝白。
 struct AppTheme: Identifiable, Equatable {
     let id: String

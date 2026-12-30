@@ -17,7 +17,7 @@ struct ConvertView: View {
     @State private var loadedEntryID: String? = nil
 
     private var face: FontFace? { appState.selectedFace }
-    private var cap: Double { face?.emboldenCapPermille ?? 32 }
+    private var cap: Double { face?.emboldenCapPermille ?? 48 }
     private var safeCap: Double { face?.emboldenSafeCapPermille ?? 20 }
     private var thinCap: Double { face?.thinCapPermille ?? 0 }
     private var isCFF: Bool { face?.outlineType == "CFF" && !(face?.isVariable ?? false) }
@@ -196,7 +196,7 @@ struct ConvertView: View {
             }
             .pickerStyle(.segmented)
 
-            sliderRow("大小", value: $options.sizePct, range: -30...30, unit: "%")
+            sliderRow("大小", value: $options.sizePct, range: -60...80, unit: "%")
             sliderRow("粗细", value: $options.emboldenPermille,
                       range: -thinCap...max(1, cap), unit: "‰")
             if appState.selectedEntry != nil {
@@ -204,7 +204,7 @@ struct ConvertView: View {
                     .font(.caption2).foregroundStyle(theme.muted)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            sliderRow("行距", value: $options.linePct, range: -50...100, unit: "%")
+            sliderRow("行距", value: $options.linePct, range: -80...200, unit: "%")
 
             Toggle("兼容层跟随系统（当前：\(options.compat.displayName)）",
                    isOn: $options.compatAuto)
@@ -234,7 +234,8 @@ struct ConvertView: View {
                 .disabled(disabled)
             Text("\(Int(value.wrappedValue.rounded()))\(unit)")
                 .font(.footnote.monospacedDigit()).foregroundStyle(theme.muted)
-                .frame(width: 52, alignment: .trailing)
+                .lineLimit(1).fixedSize(horizontal: true, vertical: false)
+                .frame(minWidth: 56, alignment: .trailing)
         }
         .opacity(disabled ? 0.45 : 1)
     }

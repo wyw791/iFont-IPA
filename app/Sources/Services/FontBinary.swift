@@ -196,45 +196,47 @@ struct FontFace {
         return cap
     }
 
-    /// 粗细滑杆动态上限（em 千分比）：在安全值基础上整体放宽约 1.6 倍，
-    /// 给用户更大调节空间；超过安全值由界面提示风险，不硬禁用。
+    /// 粗细滑杆动态上限（em 千分比）：在安全值基础上大幅放宽
+    /// （最高 56‰，各档同比上调），给用户更大调节空间；
+    /// 超过安全值由界面提示孔洞糊死风险，不硬禁用。
     var emboldenCapPermille: Double {
         if !weightAdjustableOutline && !isVariable { return 0 }
         var cap: Double
         switch weightClass {
-        case 800...: cap = 16
-        case 700...: cap = 20
-        case 600...: cap = 26
-        case 500...: cap = 32
-        default: cap = 36
+        case 800...: cap = 25
+        case 700...: cap = 32
+        case 600...: cap = 40
+        case 500...: cap = 48
+        default: cap = 56
         }
-        if unitsPerEm < 512 { cap = min(cap, 28) }
+        if unitsPerEm < 512 { cap = min(cap, 42) }
         if isVariable, let axis = wghtAxis {
             // 可变字体上限由 wght 轴范围决定（每 12.5‰ ≈ +400 字重，映射同步放大）
             let headroom = (axis.maxValue - axis.defaultValue) / 12.5
-            cap = max(0, min(48, headroom))
+            cap = max(0, min(72, headroom))
         }
         return cap
     }
 
     /// 变细下限幅度（em 千分比，正数表示可内缩多少）。
     /// 轮廓内缩与加粗同一管线（负偏移）；越细的字体笔画越薄、
-    /// 内缩越容易自交崩坏，故按字重动态限制，最大 16‰；
-    /// 单轮廓包围盒 35% 钳制与面积回退保留防崩。
+    /// 内缩越容易自交崩坏，故按字重动态限制，最大 24‰；
+    /// 单轮廓包围盒 35% 钳制与面积回退保留防崩（大幅内缩时
+    /// 细笔画轮廓自动少缩/回退，不会崩坏字形）。
     var thinCapPermille: Double {
         if !weightAdjustableOutline && !isVariable { return 0 }
         if isVariable, let axis = wghtAxis {
-            return max(0, min(16, (axis.defaultValue - axis.minValue) / 12.5))
+            return max(0, min(24, (axis.defaultValue - axis.minValue) / 12.5))
         }
         var cap: Double
         switch weightClass {
-        case ..<300: cap = 8
-        case ..<400: cap = 10
-        case ..<500: cap = 12
-        case ..<600: cap = 14
-        default: cap = 16
+        case ..<300: cap = 12
+        case ..<400: cap = 15
+        case ..<500: cap = 18
+        case ..<600: cap = 21
+        default: cap = 24
         }
-        if unitsPerEm < 512 { cap = min(cap, 12) }
+        if unitsPerEm < 512 { cap = min(cap, 18) }
         return cap
     }
 }
