@@ -6,43 +6,60 @@ struct PreviewView: View {
     @EnvironmentObject var store: FontStore
     @StateObject private var provider = PreviewFontProvider()
     @State private var text = "我爱的小字体预览 Abc123"
-    @State private var size: Double = 22
+    @State private var size: Double = 21
     @State private var embolden: Double = 0      // ‰，真实轮廓加粗
     @State private var lineSpacing: Double = 6   // pt，多行行距
     @State private var controlsExpanded = true
-    @State private var showFullscreen = false
+    /// 悬浮面板位置（相对底部居中停靠点的偏移），持久化保存。
+    @AppStorage("previewPanelOffsetX") private var panelOffsetX: Double = 0
+    @AppStorage("previewPanelOffsetY") private var panelOffsetY: Double = 0
+    @State private var panelDragTranslation: CGSize = .zero
+    @State private var panelDragging = false
+    @State private var panelJustDragged = false
 
-    /// 所有场景展示的字符集合，保证加粗子集全覆盖。
+    /// 所有截图展示的字符集合，保证加粗子集全覆盖。
     private var allPreviewText: String {
-        text + "12月30日星期三15:54这个字体装上效果怎么样春江潮水连海平海上明月共潮生"
-            + "飞行模式关闭无线局域网蓝牙打开微信相册设置时钟现在"
-            + "滟滟随波千万里何处春江无月明江流宛转绕芳甸月照花林皆似霰"
-            + "The quick brown fox jumps over the lazy dog 0123456789"
+        text + "12月30日星期三15:5418:12这个字体装上效果怎么样春江潮水连海平海上明月共潮生"
+            + "滟滟随波千万里何处春江无月明江流宛转绕芳甸月照花林皆似霰空里流霜不觉飞汀上白沙看不见"
+            + "设置飞行模式无线局域网蓝牙蜂窝网络通知声音与触感专注模式屏幕使用时间通用控制中心显示与亮度主屏幕辅助功能壁纸与搜索面容密码打开关闭已连接"
+            + "微信小明发送消息语音按住说话相册相机时钟天气地图照片备忘录音乐钱包健康文件图书播客新闻股票提醒事项日历信息邮件浏览器应用商店"
+            + "现在分钟前小时前昨天新消息会议提醒下午三点开会记得带上资料快递已到达驿站请及时取件"
+            + "春江花月夜张若虚作者阅读全文夜色温柔月光洒在江面上远处传来悠扬的笛声让人心旷神怡"
+            + "The quick brown fox jumps over the lazy dog 0123456789 VPN Siri ID 5G HomeWiFi"
     }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    if let entry = store.selected {
-                        VStack(alignment: .leading, spacing: 12) {
-                            header(entry)
-                            controlsBar
-                            if controlsExpanded {
-                                controls
+            GeometryReader { geo in
+                ZStack(alignment: .bottom) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 28) {
+                            if let entry = store.selected {
+                                header(entry)
+                                    .padding(.horizontal, 16)
+
+                                screenshotSection("锁屏截图") { lockScreenShot }
+                                screenshotSection("微信聊天截图") { weChatShot }
+                                screenshotSection("设置截图") { settingsShot }
+                                screenshotSection("桌面截图") { homeScreenShot }
+                                screenshotSection("通知截图") { notificationShot }
+                                screenshotSection("文章截图") { articleShot }
+                            } else {
+                                Text("先到字体库导入字体，再回来预览。")
+                                    .foregroundStyle(.secondary)
+                                    .padding(.top, 40)
+                                    .padding(.horizontal, 16)
                             }
                         }
-                        .padding(.horizontal, 16)
-                        // 效果图占满屏幕宽度，无左右边距
-                        phoneMockup(entry, fullscreen: false)
-                    } else {
-                        Text("先到字体库导入字体，再回来预览。")
-                            .foregroundStyle(.secondary)
-                            .padding(.top, 40)
-                            .padding(.horizontal, 16)
+                        .padding(.top, 8)
+                        // 底部留白，避免最后一张截图被悬浮面板挡住看不全
+                        .padding(.bottom, 260)
+                    }
+                    // 液态玻璃悬浮调节面板：浮在截图上方，不挤压预览布局
+                    if store.selected != nil {
+                        floatingPanel(containerSize: geo.size)
                     }
                 }
-                .padding(.top, 8)
             }
             .navigationTitle("预览")
             .onAppear { syncProvider() }
@@ -56,35 +73,124 @@ struct PreviewView: View {
                 if embolden > cap { embolden = cap }
                 requestUpdate()
             }
-            .fullScreenCover(isPresented: $showFullscreen) {
-                fullscreenPreview
-            }
         }
     }
 
-    /// 全屏预览：纯效果图填满屏幕，像一张真截图；点任意处或右上角关闭退出。
-    @ViewBuilder
-    private var fullscreenPreview: some View {
-        ZStack(alignment: .topTrailing) {
-            if let entry = store.selected {
-                ScrollView {
-                    phoneMockup(entry, fullscreen: true)
+    // MARK: 液态玻璃悬浮调节面板
+
+    /// 悬浮面板：展开为玻璃调节卡，折叠为小玻璃圆钮。
+    /// 单指长按（0.35 秒）后可自由拖动，松手停在该处；普通触摸滑杆不受影响。
+    private func floatingPanel(containerSize: CGSize) -> some View {
+        Group {
+            if controlsExpanded {
+                VStack(alignment: .leading, spacing: 10) {
+                    panelHandle
+                    controls
                 }
-                .ignoresSafeArea()
+                .padding(16)
+                .frame(width: min(containerSize.width - 24, 430))
+                .background(glassBackground(cornerRadius: 28))
+            } else {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 22, weight: .semibold))
+                    .frame(width: 58, height: 58)
+                    .background(glassBackground(cornerRadius: 29))
+                    .contentShape(Circle())
+                    .onTapGesture {
+                        // 刚拖完松手的那一下不触发展开
+                        guard !panelJustDragged else { return }
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                            controlsExpanded = true
+                        }
+                    }
             }
-            Button {
-                showFullscreen = false
-            } label: {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 32))
-                    .foregroundStyle(.white.opacity(0.9), .black.opacity(0.35))
-            }
-            .padding(.top, 8)
-            .padding(.trailing, 16)
         }
-        .background(Color.black)
-        .statusBarHidden(true)
-        .onTapGesture { showFullscreen = false }
+        .scaleEffect(panelDragging ? 1.03 : 1.0)
+        .shadow(color: .black.opacity(panelDragging ? 0.32 : 0.20),
+                radius: panelDragging ? 26 : 18, x: 0, y: 10)
+        .offset(x: CGFloat(panelOffsetX) + panelDragTranslation.width,
+                y: -14 + CGFloat(panelOffsetY) + panelDragTranslation.height)
+        .gesture(panelDragGesture(containerSize: containerSize))
+        .animation(.spring(response: 0.3, dampingFraction: 0.85), value: panelDragging)
+        .animation(.spring(response: 0.35, dampingFraction: 0.85), value: controlsExpanded)
+    }
+
+    /// 液态玻璃质感：超薄材质模糊 + 白色渐变描边 + 内侧高光。
+    private func glassBackground(cornerRadius: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(.ultraThinMaterial)
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0.05)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .stroke(LinearGradient(colors: [.white.opacity(0.75), .white.opacity(0.25)],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing),
+                            lineWidth: 1)
+            )
+    }
+
+    /// 面板顶部把手行：提示可长按拖动，右侧折叠按钮。
+    private var panelHandle: some View {
+        HStack(spacing: 8) {
+            Capsule()
+                .fill(Color.primary.opacity(0.28))
+                .frame(width: 42, height: 5)
+            Text("调整 · 长按拖动")
+                .font(.caption.bold())
+                .foregroundStyle(.secondary)
+            Spacer()
+            Button {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    controlsExpanded = false
+                }
+            } label: {
+                Image(systemName: "chevron.down.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+        }
+        .contentShape(Rectangle())
+    }
+
+    /// 长按后才激活的拖动手势：普通触摸/滑杆拖动/页面滚动不触发移动。
+    private func panelDragGesture(containerSize: CGSize) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.35)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .onChanged { value in
+                switch value {
+                case .first(true):
+                    break
+                case .second(true, let drag):
+                    if !panelDragging {
+                        panelDragging = true
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    }
+                    if let drag {
+                        panelDragTranslation = drag.translation
+                    }
+                default:
+                    break
+                }
+            }
+            .onEnded { value in
+                if case .second(true, let drag) = value, let drag {
+                    // 松手停在该处，并钳制在屏幕范围内
+                    let maxX = max(0, containerSize.width / 2 - 70)
+                    panelOffsetX = min(max(panelOffsetX + Double(drag.translation.width), -Double(maxX)), Double(maxX))
+                    panelOffsetY = min(max(panelOffsetY + Double(drag.translation.height),
+                                           -Double(max(0, containerSize.height - 240))), 10)
+                    panelJustDragged = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        panelJustDragged = false
+                    }
+                }
+                panelDragTranslation = .zero
+                panelDragging = false
+            }
     }
 
     private func syncProvider() {
@@ -109,35 +215,18 @@ struct PreviewView: View {
         }
     }
 
-    /// 折叠开关 + 全屏预览按钮行。
-    private var controlsBar: some View {
-        HStack {
-            Button {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    controlsExpanded.toggle()
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text("调整").font(.subheadline.bold())
-                    Image(systemName: controlsExpanded ? "chevron.up" : "chevron.down")
-                        .font(.caption.bold())
-                }
-            }
-            Spacer()
-            Button {
-                showFullscreen = true
-            } label: {
-                Label("全屏预览", systemImage: "arrow.up.left.and.arrow.down.right")
-                    .font(.subheadline.bold())
-            }
-            .buttonStyle(.borderedProminent)
-        }
-    }
-
     private var controls: some View {
         VStack(alignment: .leading, spacing: 10) {
             TextField("预览文字", text: $text)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 9)
+                .background(.white.opacity(0.35),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .stroke(.white.opacity(0.5), lineWidth: 0.8)
+                )
             sliderRow(title: "字号", value: $size, range: 14...48, step: 1,
                       display: "\(Int(size))")
             sliderRow(title: "粗细", value: $embolden,
@@ -159,12 +248,12 @@ struct PreviewView: View {
                       display: "\(Int(lineSpacing))")
             // 多行实时预览（行距只对多行文本生效）
             Text(text + "\n春江潮水连海平\n海上明月共潮生")
-                .font(font(CGFloat(size)))
+                .font(font(min(CGFloat(size), 20)))
                 .lineSpacing(CGFloat(lineSpacing))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background(Color(.secondarySystemBackground),
-                            in: RoundedRectangle(cornerRadius: 14))
+                .padding(10)
+                .background(.white.opacity(0.30),
+                            in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
     }
 
@@ -185,151 +274,412 @@ struct PreviewView: View {
         return Font(PreviewFontProvider.scaled(ct, size: pt))
     }
 
-    // MARK: 整张手机截图效果图
+    // MARK: 截图卡片容器
 
-    /// 一张完整的手机截图：占满屏幕宽度、高度至少一整屏，
-    /// 全部用当前字体 + 字号/粗细/行距实时渲染。
-    /// fullscreen 时无圆角无描边，宽高填满屏幕，内容可滚动。
-    @ViewBuilder
-    private func phoneMockup(_ entry: FontEntry, fullscreen: Bool) -> some View {
-        let s = CGFloat(size)   // 正文字号基准，默认 22pt
+    /// 标题 + 一张接近整屏的独立截图卡片，卡片之间由外层 spacing 留间隙。
+    private func screenshotSection<Content: View>(_ title: String,
+                                                  @ViewBuilder content: () -> Content) -> some View {
         let screen = UIScreen.main.bounds.size
-        VStack(spacing: 0) {
-            // 状态栏 + 锁屏（渐变壁纸区）
-            VStack(spacing: 0) {
-                HStack {
-                    Text("15:54").font(font(s * 0.85)).bold()
-                    Spacer()
-                    HStack(spacing: 6) {
-                        Image(systemName: "antenna.radiowaves.left.and.right")
-                        Text("5G").font(font(s * 0.75))
-                        Image(systemName: "wifi")
-                        Image(systemName: "battery.75")
-                    }
-                    .font(.system(size: s * 0.7))
-                }
-                .padding(.horizontal, 22)
-                .padding(.top, fullscreen ? 54 : 16)
-                VStack(spacing: 6) {
-                    Text("12月30日 星期三").font(font(s * 0.95))
-                    Text("15:54").font(font(s * 4.2))
-                    Text(text).font(font(s * 0.95)).lineLimit(1)
-                }
-                .padding(.top, 36)
-                // 通知横幅（锁屏通知样式）
-                HStack(alignment: .top, spacing: 12) {
-                    RoundedRectangle(cornerRadius: 11)
-                        .fill(Color.green)
-                        .frame(width: 48, height: 48)
-                        .overlay(Text("微").foregroundStyle(.white).font(font(s)))
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text("微信").font(font(s * 0.9)).bold()
-                            Spacer()
-                            Text("现在").font(font(s * 0.75)).opacity(0.8)
-                        }
-                        Text(text).font(font(s * 0.95)).lineLimit(2)
-                            .lineSpacing(CGFloat(lineSpacing))
-                    }
-                }
-                .padding(14)
-                .background(.white.opacity(0.28),
-                            in: RoundedRectangle(cornerRadius: 22))
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.headline)
+                .padding(.horizontal, 16)
+            content()
+                .frame(width: screen.width - 32, height: screen.height * 0.82)
+                .clipShape(RoundedRectangle(cornerRadius: 24))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 24)
+                        .stroke(Color.primary.opacity(0.12), lineWidth: 1)
+                )
+                .shadow(color: .black.opacity(0.18), radius: 14, x: 0, y: 6)
+                .padding(.horizontal, 16)
+        }
+    }
+
+    /// 仿真状态栏。
+    private func statusBar(dark: Bool, s: CGFloat) -> some View {
+        HStack {
+            Text("18:12").font(font(s * 0.78)).bold()
+            Spacer()
+            HStack(spacing: 6) {
+                Image(systemName: "antenna.radiowaves.left.and.right")
+                Text("5G").font(font(s * 0.72))
+                Image(systemName: "wifi")
+                Image(systemName: "battery.75")
+            }
+            .font(.system(size: s * 0.66))
+        }
+        .foregroundStyle(dark ? Color.black : Color.white)
+        .padding(.horizontal, 24)
+        .padding(.top, 14)
+    }
+
+    // MARK: 锁屏截图
+
+    private var lockScreenShot: some View {
+        let s = CGFloat(size)
+        return VStack(spacing: 0) {
+            statusBar(dark: false, s: s)
+            VStack(spacing: 4) {
+                Text("12月30日 星期三").font(font(s * 0.95))
+                Text("18:12").font(font(s * 4.4))
+            }
+            .padding(.top, 44)
+            notificationCard(app: "微信", color: .green, symbol: "message.fill",
+                             time: "现在", body: text, s: s)
                 .padding(.horizontal, 12)
-                .padding(.top, 40)
-                .padding(.bottom, 44)
+                .padding(.top, 36)
+            Spacer()
+            HStack {
+                lockButton("flashlight.on.fill")
+                Spacer()
+                lockButton("camera.fill")
             }
-            .foregroundStyle(.white)
-            .background(LinearGradient(colors: [.indigo, .purple],
-                                       startPoint: .topLeading, endPoint: .bottomTrailing))
+            .padding(.horizontal, 44)
+            Capsule()
+                .fill(.white.opacity(0.9))
+                .frame(width: 140, height: 5)
+                .padding(.top, 26)
+                .padding(.bottom, 10)
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(LinearGradient(colors: [.indigo, .purple, .pink.opacity(0.85)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing))
+    }
 
-            // 微信聊天
-            VStack(alignment: .leading, spacing: 14) {
-                bubble(text, mine: false, size: s)
-                bubble("这个字体装上效果怎么样？", mine: true, size: s)
-                bubble("春江潮水连海平，海上明月共潮生", mine: false, size: s)
+    private func lockButton(_ symbol: String) -> some View {
+        Circle()
+            .fill(.black.opacity(0.35))
+            .frame(width: 52, height: 52)
+            .overlay(Image(systemName: symbol).font(.system(size: 20)))
+    }
+
+    private func notificationCard(app: String, color: Color, symbol: String,
+                                  time: String, body: String, s: CGFloat) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(color)
+                .frame(width: 44, height: 44)
+                .overlay(Image(systemName: symbol)
+                    .font(.system(size: 20)).foregroundStyle(.white))
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text(app).font(font(s * 0.88)).bold()
+                    Spacer()
+                    Text(time).font(font(s * 0.72)).opacity(0.75)
+                }
+                Text(body).font(font(s * 0.92)).lineLimit(2)
+                    .lineSpacing(CGFloat(lineSpacing))
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
-            .background(Color(.secondarySystemBackground))
+        }
+        .padding(13)
+        .foregroundStyle(.white)
+        .background(.white.opacity(0.28), in: RoundedRectangle(cornerRadius: 22))
+    }
 
-            Divider()
+    // MARK: 微信聊天截图
 
-            // 设置列表
-            VStack(spacing: 0) {
-                settingRow("飞行模式", "关闭", s)
-                Divider()
-                settingRow("无线局域网", "HomeWiFi", s)
-                Divider()
-                settingRow("蓝牙", "打开", s)
-                Divider()
-                settingRow(text, "", s)
+    private var weChatShot: some View {
+        let s = CGFloat(size)
+        return VStack(spacing: 0) {
+            statusBar(dark: true, s: s)
+                .background(Color(red: 0.93, green: 0.93, blue: 0.93))
+            // 导航栏
+            HStack {
+                Image(systemName: "chevron.left").font(.system(size: 18, weight: .semibold))
+                Spacer()
+                Text("小明").font(font(s * 0.95)).bold()
+                Spacer()
+                Image(systemName: "ellipsis").font(.system(size: 18, weight: .semibold))
             }
             .padding(.horizontal, 16)
-            .padding(.vertical, 6)
-            .background(Color(.systemBackground))
-
+            .padding(.vertical, 12)
+            .background(Color(red: 0.93, green: 0.93, blue: 0.93))
             Divider()
+            // 聊天区
+            VStack(spacing: 16) {
+                Text("18:12").font(font(s * 0.7)).foregroundStyle(.secondary)
+                chatRow(text, mine: false, s: s)
+                chatRow("这个字体装上效果怎么样？", mine: true, s: s)
+                chatRow("春江潮水连海平，海上明月共潮生", mine: false, s: s)
+                chatRow("好看，粗细刚刚好", mine: true, s: s)
+                Spacer()
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color(red: 0.93, green: 0.93, blue: 0.93))
+            // 输入栏
+            HStack(spacing: 12) {
+                Image(systemName: "mic.circle").font(.system(size: 30))
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(.white)
+                    .frame(height: 40)
+                    .overlay(
+                        Text("发送消息").font(font(s * 0.85))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.leading, 10)
+                    )
+                Image(systemName: "face.smiling").font(.system(size: 28))
+                Image(systemName: "plus.circle").font(.system(size: 28))
+            }
+            .foregroundStyle(.primary.opacity(0.75))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(Color(red: 0.97, green: 0.97, blue: 0.97))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
 
-            // 桌面图标行
-            HStack(spacing: 28) {
-                ForEach(["微信", "相册", "设置", "时钟"], id: \.self) { name in
-                    VStack(spacing: 7) {
-                        RoundedRectangle(cornerRadius: 17)
-                            .fill(Color.accentColor.opacity(0.85))
-                            .frame(width: 72, height: 72)
-                        Text(name).font(font(max(14, s * 0.7)))
+    private func chatRow(_ t: String, mine: Bool, s: CGFloat) -> some View {
+        HStack(alignment: .top, spacing: 8) {
+            if mine { Spacer(minLength: 48) }
+            if !mine { avatar(color: .orange, symbol: "person.fill") }
+            Text(t)
+                .font(font(s * 0.95))
+                .lineSpacing(CGFloat(lineSpacing))
+                .padding(.horizontal, 13).padding(.vertical, 10)
+                .background(mine ? Color(red: 0.58, green: 0.9, blue: 0.42) : Color.white,
+                            in: RoundedRectangle(cornerRadius: 8))
+            if mine { avatar(color: .blue, symbol: "person.fill") }
+            if !mine { Spacer(minLength: 48) }
+        }
+    }
+
+    private func avatar(color: Color, symbol: String) -> some View {
+        RoundedRectangle(cornerRadius: 6)
+            .fill(color)
+            .frame(width: 42, height: 42)
+            .overlay(Image(systemName: symbol)
+                .font(.system(size: 20)).foregroundStyle(.white))
+    }
+
+    // MARK: 设置截图
+
+    private var settingsShot: some View {
+        let s = CGFloat(size)
+        return VStack(spacing: 0) {
+            statusBar(dark: true, s: s)
+            Text("设置").font(font(s * 1.05)).bold()
+                .padding(.vertical, 12)
+            VStack(spacing: 20) {
+                settingsGroup([
+                    ("airplane", .orange, "飞行模式", ""),
+                    ("wifi", .blue, "无线局域网", "HomeWiFi"),
+                    ("dot.radiowaves.left.and.right", .blue, "蓝牙", "打开"),
+                    ("antenna.radiowaves.left.and.right", .green, "蜂窝网络", ""),
+                    ("lock.shield.fill", .blue, "VPN", "已连接"),
+                ], s: s)
+                settingsGroup([
+                    ("bell.fill", .red, "通知", ""),
+                    ("speaker.wave.2.fill", .pink, "声音与触感", ""),
+                    ("moon.fill", .indigo, "专注模式", ""),
+                    ("hourglass", .indigo, "屏幕使用时间", ""),
+                ], s: s)
+                settingsGroup([
+                    ("gearshape.fill", .gray, "通用", ""),
+                    ("switch.2", .gray, "控制中心", ""),
+                    ("textformat.size", .blue, "显示与亮度", ""),
+                    ("square.grid.2x2.fill", .blue, "主屏幕", ""),
+                    ("photo.fill", .cyan, "壁纸", ""),
+                ], s: s)
+            }
+            .padding(.horizontal, 16)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemGroupedBackground))
+    }
+
+    private func settingsGroup(_ rows: [(String, Color, String, String)], s: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                HStack(spacing: 12) {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(row.1)
+                        .frame(width: 32, height: 32)
+                        .overlay(Image(systemName: row.0)
+                            .font(.system(size: 16)).foregroundStyle(.white))
+                    Text(row.2).font(font(s * 0.85)).lineLimit(1)
+                    Spacer()
+                    if row.2 == "飞行模式" {
+                        Capsule()
+                            .fill(Color(.systemGray4))
+                            .frame(width: 52, height: 32)
+                            .overlay(
+                                Circle().fill(.white)
+                                    .frame(width: 28, height: 28)
+                                    .offset(x: -10)
+                                    .shadow(color: .black.opacity(0.15), radius: 2)
+                            )
+                    } else {
+                        if !row.3.isEmpty {
+                            Text(row.3).font(font(s * 0.8)).foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .frame(height: 50)
+                if index < rows.count - 1 {
+                    Divider().padding(.leading, 58)
+                }
+            }
+        }
+        .background(Color(.secondarySystemGroupedBackground),
+                    in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    // MARK: 桌面截图
+
+    private var homeScreenShot: some View {
+        let s = CGFloat(size)
+        let apps: [(String, Color, String)] = [
+            ("message.fill", .green, "微信"), ("photo.fill", .white, "相册"),
+            ("camera.fill", .gray, "相机"), ("clock.fill", .black, "时钟"),
+            ("cloud.sun.fill", .blue, "天气"), ("map.fill", .green, "地图"),
+            ("note.text", .yellow, "备忘录"), ("music.note", .red, "音乐"),
+            ("wallet.pass.fill", .black, "钱包"), ("heart.fill", .red, "健康"),
+            ("folder.fill", .blue, "文件"), ("book.fill", .orange, "图书"),
+            ("calendar", .white, "日历"), ("envelope.fill", .blue, "邮件"),
+            ("safari.fill", .white, "浏览器"), ("gearshape.fill", .gray, "设置"),
+            ("bell.fill", .red, "提醒事项"), ("chart.line.uptrend.xyaxis", .black, "股票"),
+            ("newspaper.fill", .red, "新闻"), ("bag.fill", .blue, "应用商店"),
+        ]
+        return VStack(spacing: 0) {
+            statusBar(dark: false, s: s)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 18), count: 4),
+                      spacing: 22) {
+                ForEach(Array(apps.enumerated()), id: \.offset) { _, app in
+                    VStack(spacing: 5) {
+                        RoundedRectangle(cornerRadius: 15)
+                            .fill(app.1)
+                            .frame(width: 62, height: 62)
+                            .overlay(Image(systemName: app.0)
+                                .font(.system(size: 28))
+                                .foregroundStyle(app.1 == .white || app.1 == .yellow
+                                                 ? Color.blue : Color.white))
+                        Text(app.2).font(font(max(13, s * 0.62)))
+                            .foregroundStyle(.white)
+                            .shadow(color: .black.opacity(0.45), radius: 3, y: 1)
                     }
                 }
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 24)
-            .background(Color(.secondarySystemBackground))
+            .padding(.horizontal, 24)
+            .padding(.top, 26)
+            Spacer()
+            HStack(spacing: 8) {
+                Circle().fill(.white).frame(width: 8, height: 8)
+                Circle().fill(.white.opacity(0.5)).frame(width: 8, height: 8)
+            }
+            .padding(.bottom, 14)
+            // Dock
+            HStack(spacing: 26) {
+                ForEach(Array(apps.prefix(4).enumerated()), id: \.offset) { _, app in
+                    RoundedRectangle(cornerRadius: 15)
+                        .fill(app.1)
+                        .frame(width: 62, height: 62)
+                        .overlay(Image(systemName: app.0)
+                            .font(.system(size: 28))
+                            .foregroundStyle(app.1 == .white ? Color.blue : Color.white))
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 14)
+            .background(.white.opacity(0.3), in: RoundedRectangle(cornerRadius: 28))
+            .padding(.horizontal, 14)
+            .padding(.bottom, 16)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(LinearGradient(colors: [.teal, .blue, .indigo],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing))
+    }
 
-            Divider()
+    // MARK: 通知截图
 
-            // 文章段落
-            VStack(alignment: .leading, spacing: 12) {
-                Text(text).font(font(s * 1.15)).bold()
-                Text("春江潮水连海平，海上明月共潮生。滟滟随波千万里，何处春江无月明。江流宛转绕芳甸，月照花林皆似霰。")
+    private var notificationShot: some View {
+        let s = CGFloat(size)
+        return VStack(spacing: 0) {
+            statusBar(dark: false, s: s)
+            VStack(spacing: 2) {
+                Text("12月30日 星期三").font(font(s * 0.9))
+                Text("18:12").font(font(s * 3.4))
+            }
+            .padding(.top, 30)
+            VStack(spacing: 12) {
+                notificationCard(app: "微信", color: .green, symbol: "message.fill",
+                                 time: "现在", body: text, s: s)
+                notificationCard(app: "信息", color: .green, symbol: "bubble.left.fill",
+                                 time: "5分钟前", body: "会议提醒：下午三点开会，记得带上资料", s: s)
+                notificationCard(app: "日历", color: .red, symbol: "calendar",
+                                 time: "1小时前", body: "春江花月夜读书会", s: s)
+                notificationCard(app: "提醒事项", color: .orange, symbol: "list.bullet",
+                                 time: "昨天", body: "快递已到达驿站，请及时取件", s: s)
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 30)
+            Spacer()
+            HStack {
+                lockButton("flashlight.on.fill")
+                Spacer()
+                lockButton("camera.fill")
+            }
+            .padding(.horizontal, 44)
+            Capsule()
+                .fill(.white.opacity(0.9))
+                .frame(width: 140, height: 5)
+                .padding(.top, 24)
+                .padding(.bottom, 10)
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(LinearGradient(colors: [.black.opacity(0.85), .indigo.opacity(0.9)],
+                                   startPoint: .top, endPoint: .bottom))
+    }
+
+    // MARK: 文章截图
+
+    private var articleShot: some View {
+        let s = CGFloat(size)
+        return VStack(spacing: 0) {
+            statusBar(dark: true, s: s)
+            VStack(alignment: .leading, spacing: 16) {
+                Text(text).font(font(s * 1.35)).bold()
+                    .lineSpacing(CGFloat(lineSpacing))
+                HStack(spacing: 10) {
+                    Circle().fill(Color.orange).frame(width: 36, height: 36)
+                        .overlay(Text("张").font(font(s * 0.8)).foregroundStyle(.white))
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("张若虚").font(font(s * 0.85)).bold()
+                        Text("12月30日 · 阅读全文").font(font(s * 0.72))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Text("春江潮水连海平，海上明月共潮生。滟滟随波千万里，何处春江无月明。")
+                    .font(font(s))
+                    .lineSpacing(CGFloat(lineSpacing))
+                Text("江流宛转绕芳甸，月照花林皆似霰。空里流霜不觉飞，汀上白沙看不见。")
+                    .font(font(s))
+                    .lineSpacing(CGFloat(lineSpacing))
+                Text("夜色温柔，月光洒在江面上，远处传来悠扬的笛声，让人心旷神怡。")
                     .font(font(s))
                     .lineSpacing(CGFloat(lineSpacing))
                 Text("The quick brown fox jumps over the lazy dog 0123456789")
-                    .font(font(s * 0.95))
+                    .font(font(s * 0.92))
                     .foregroundStyle(.secondary)
                     .lineSpacing(CGFloat(lineSpacing))
+                Spacer()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(18)
-            .background(Color(.systemBackground))
+            .padding(.horizontal, 22)
+            .padding(.top, 24)
         }
-        .frame(width: screen.width)
-        .frame(minHeight: screen.height, alignment: .top)
-        .clipShape(RoundedRectangle(cornerRadius: fullscreen ? 0 : 12))
-    }
-
-    private func bubble(_ t: String, mine: Bool, size s: CGFloat) -> some View {
-        HStack {
-            if mine { Spacer(minLength: 40) }
-            Text(t)
-                .font(font(s))
-                .padding(.horizontal, 14).padding(.vertical, 10)
-                .background(mine ? Color.green.opacity(0.85) : Color(.systemBackground),
-                            in: RoundedRectangle(cornerRadius: 10))
-            if !mine { Spacer(minLength: 40) }
-        }
-    }
-
-    private func settingRow(_ name: String, _ value: String, _ s: CGFloat) -> some View {
-        HStack {
-            Text(name).font(font(s)).lineLimit(1)
-            Spacer()
-            if !value.isEmpty {
-                Text(value).font(font(s * 0.9)).foregroundStyle(.secondary)
-            }
-            Image(systemName: "chevron.right")
-                .font(.caption).foregroundStyle(.tertiary)
-        }
-        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(.systemBackground))
     }
 }
