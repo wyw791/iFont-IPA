@@ -1,25 +1,26 @@
 import SwiftUI
+import CoreText
 
 /// 转换页：预览优先（B）+ 四步流程进度（A）。
-/// 大小/行距为百分比滑杆；粗细为真实轮廓加粗（em 千分比），
-/// 预览与转换共用同一字形管线（M3 接入，禁止描边模拟）。
+/// 预览用处理后真实字形渲染：大小百分比缩放、行距实时行高、
+/// 粗细真实轮廓加粗（子集重建）/可变字体 wght 轴，禁止描边模拟。
 struct ConvertView: View {
     let theme: AppTheme
+    @EnvironmentObject var appState: AppState
+    @StateObject private var preview = PreviewEngine()
+    @State private var options = ConvertOptions()
+    @State private var showImporter = false
+    @State private var loadedEntryID: String? = nil
 
-    @State private var step = 1
-    @State private var mode = "dual"
-    @State private var compatAuto = true
-    @State private var compatManual = "ios9-17"
-    @State private var sizePct: Double = 0
-    @State private var linePct: Double = 0
-    @State private var emboldenPermille: Double = 0
-    @State private var previewText = "我爱的小字体预览 Abc123"
+    private var face: FontFace? { appState.selectedFace }
+    private var cap: Double { face?.emboldenCapPermille ?? 20 }
+    private var isCFF: Bool { face?.outlineType == "CFF" && !(face?.isVariable ?? false) }
 
-    /// 按系统版本自动选择兼容层：iOS 18+ 用 ios18-27，旧系统用 ios9-17。
-    private var effectiveCompat: String {
-        if !compatAuto { return compatManual }
-        let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
-        return major >= 18 ? "ios18-27" : "ios9-17"
+    private var step: Int {
+        if appState.lastResultURL != nil { return 4 }
+        if appState.isConverting { return 3 }
+        if appState.selectedEntry != nil { return 2 }
+        return 1
     }
 
     var body: some View {
@@ -27,16 +28,66 @@ struct ConvertView: View {
             ScrollView {
                 VStack(spacing: 14) {
                     stepBar
+                    FontLibraryBar(theme: theme, showImporter: $showImporter)
+                    if let entry = appState.selectedEntry {
+                        fontInfoCard(entry)
+                    }
                     previewCard
                     controls
+                    if let report = appState.missingReport, appState.selectedEntry != nil {
+                        missingCard(report)
+                    }
+                    ScenePreview(theme: theme, ctFont: preview.ctFont,
+                                 sizePct: options.sizePct, linePct: options.linePct)
                     outputSection
                 }
                 .padding(16)
             }
             .background(theme.bg)
             .navigationTitle("转换")
+            .fontImporter(isPresented: $showImporter, appState: appState)
+            .onAppear { syncFromSelection() }
+            .onChange(of: appState.selectedID) { _ in syncFromSelection() }
+            .onChange(of: appState.parsedEntryID) { _ in
+                if options.emboldenPermille > cap {
+                    options.emboldenPermille = cap
+                }
+                refreshPreview()
+            }
+            .onChange(of: options) { newValue in
+                appState.updateOptions(newValue)
+                refreshPreview()
+            }
+            .alert("提示", isPresented: Binding(
+                get: { appState.errorMessage != nil },
+                set: { if !$0 { appState.errorMessage = nil } })) {
+                Button("好", role: .cancel) { appState.errorMessage = nil }
+            } message: {
+                Text(appState.errorMessage ?? "")
+            }
         }
     }
+
+    private func syncFromSelection() {
+        guard let entry = appState.selectedEntry else { return }
+        if loadedEntryID != entry.id {
+            loadedEntryID = entry.id
+            options = entry.options
+            if options.emboldenPermille > cap {
+                options.emboldenPermille = cap
+            }
+        }
+        refreshPreview()
+    }
+
+    private func refreshPreview() {
+        preview.update(parsed: appState.parsed,
+                       entryID: appState.selectedID,
+                       emboldenPermille: isCFF ? 0 : options.emboldenPermille,
+                       text: options.previewText + PreviewTexts.allSceneText)
+    }
+
+    // MARK: 四步进度
 
     private var stepBar: some View {
         HStack {
@@ -54,72 +105,221 @@ struct ConvertView: View {
         }
     }
 
+    // MARK: 字体信息
+
+    private func fontInfoCard(_ entry: FontEntry) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(entry.displayName).font(.headline).foregroundStyle(theme.text)
+            Text("\(entry.family) · \(entry.subfamily) · 字重 \(entry.weightClass)（\(entry.weightLabel)）")
+                .font(.caption).foregroundStyle(theme.muted)
+            HStack(spacing: 12) {
+                infoChip("字形", "\(entry.numGlyphs)")
+                infoChip("UPM", "\(entry.unitsPerEm)")
+                infoChip("轮廓", entry.isVariable ? "可变" : entry.outlineType)
+                if entry.faceCount > 1 { infoChip("面数", "\(entry.faceCount)") }
+                infoChip("大小", byteString(entry.fileBytes))
+            }
+            if isCFF {
+                Label("CFF 轮廓字体不支持真实加粗，粗细滑杆已禁用（不做描边模拟）",
+                      systemImage: "exclamationmark.triangle")
+                    .font(.caption).foregroundStyle(theme.accent)
+            } else if entry.isVariable {
+                Label("可变字体：粗细通过 wght 轴实时实例化",
+                      systemImage: "slider.horizontal.3")
+                    .font(.caption).foregroundStyle(theme.muted)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private func infoChip(_ label: String, _ value: String) -> some View {
+        VStack(spacing: 1) {
+            Text(value).font(.subheadline.bold()).foregroundStyle(theme.text)
+            Text(label).font(.caption2).foregroundStyle(theme.muted)
+        }
+    }
+
+    private func byteString(_ bytes: Int) -> String {
+        if bytes >= 1024 * 1024 {
+            return String(format: "%.1f MB", Double(bytes) / 1024 / 1024)
+        }
+        return "\(max(1, bytes / 1024)) KB"
+    }
+
+    // MARK: 预览
+
+    private var previewFont: Font {
+        let size = PreviewEngine.baseSize * CGFloat(1 + options.sizePct / 100)
+        if let ctFont = preview.ctFont {
+            return Font(PreviewEngine.scaled(ctFont, size: size))
+        }
+        return .system(size: size)
+    }
+
     private var previewCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TextField("预览文本", text: $previewText)
+            TextField("预览文本", text: $options.previewText)
                 .textFieldStyle(.roundedBorder)
-            // TODO(M3): 用处理后真实字形（CoreText 注册预览子集字体）渲染，
-            // 滑杆拖动实时更新；当前为占位渲染，不代表最终效果。
-            Text(previewText)
-                .font(.system(size: 30 * (1 + sizePct / 100)))
-                .lineSpacing(30 * linePct / 100)
-                .foregroundStyle(theme.text)
-            Text("春江潮水连海平").font(.title3).foregroundStyle(theme.text)
+            if appState.selectedEntry == nil {
+                Text("先导入字体，这里会用真实字形实时预览")
+                    .font(.subheadline).foregroundStyle(theme.muted)
+                    .padding(.vertical, 12)
+            } else {
+                Text(options.previewText.isEmpty ? "预览" : options.previewText)
+                    .font(previewFont)
+                    .lineSpacing(PreviewEngine.baseSize * CGFloat(options.linePct / 100))
+                    .foregroundStyle(theme.text)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(PreviewTexts.sampleLine)
+                    .font(previewFont)
+                    .lineSpacing(PreviewEngine.baseSize * CGFloat(options.linePct / 100))
+                    .foregroundStyle(theme.text)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(18)
         .background(theme.surface, in: RoundedRectangle(cornerRadius: 24))
     }
 
+    // MARK: 控制区
+
     private var controls: some View {
         VStack(spacing: 12) {
-            Picker("字重映射", selection: $mode) {
-                Text("全局统配").tag("single")
-                Text("粗细分离").tag("dual")
-                Text("三阶层次").tag("triple")
+            Picker("字重映射", selection: $options.mode) {
+                ForEach(WeightMode.allCases, id: \.rawValue) { mode in
+                    Text(mode.displayName).tag(mode.rawValue)
+                }
             }
             .pickerStyle(.segmented)
 
-            sliderRow("大小", value: $sizePct, range: -30...30, unit: "%")
-            sliderRow("粗细", value: $emboldenPermille, range: 0...20, unit: "‰")
-            sliderRow("行距", value: $linePct, range: -50...100, unit: "%")
+            sliderRow("大小", value: $options.sizePct, range: -30...30, unit: "%")
+            sliderRow("粗细", value: $options.emboldenPermille,
+                      range: 0...max(1, cap), unit: "‰", disabled: isCFF)
+            if !isCFF && appState.selectedEntry != nil {
+                Text("粗细为真实轮廓外扩，上限 \(Int(cap))‰（按字体字重/UPM 动态限制，防孔洞糊死）")
+                    .font(.caption2).foregroundStyle(theme.muted)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            sliderRow("行距", value: $options.linePct, range: -50...100, unit: "%")
 
-            Toggle("兼容层跟随系统（当前：\(effectiveCompat)）", isOn: $compatAuto)
+            Toggle("兼容层跟随系统（当前：\(options.compat.displayName)）",
+                   isOn: $options.compatAuto)
                 .foregroundStyle(theme.text)
-            if !compatAuto {
-                Picker("兼容层", selection: $compatManual) {
-                    Text("iOS 9–17").tag("ios9-17")
-                    Text("iOS 18–27").tag("ios18-27")
+            if !options.compatAuto {
+                Picker("兼容层", selection: $options.compatManual) {
+                    ForEach(CompatLayer.allCases, id: \.rawValue) { layer in
+                        Text(layer.displayName).tag(layer.rawValue)
+                    }
                 }
                 .pickerStyle(.segmented)
             }
+            Text("输出文件：\(options.compat.outputName)（\(options.compat == .ios9_17 ? "42" : "232") 面）")
+                .font(.caption).foregroundStyle(theme.muted)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(16)
         .background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
     }
 
     private func sliderRow(_ label: String, value: Binding<Double>,
-                           range: ClosedRange<Double>, unit: String) -> some View {
+                           range: ClosedRange<Double>, unit: String,
+                           disabled: Bool = false) -> some View {
         HStack {
             Text(label).foregroundStyle(theme.text).frame(width: 44, alignment: .leading)
-            Slider(value: value, in: range).tint(theme.accent)
-            Text("\(Int(value.wrappedValue))\(unit)")
+            Slider(value: value, in: range).tint(theme.accent).disabled(disabled)
+            Text("\(Int(value.wrappedValue.rounded()))\(unit)")
                 .font(.footnote.monospacedDigit()).foregroundStyle(theme.muted)
                 .frame(width: 52, alignment: .trailing)
         }
+        .opacity(disabled ? 0.45 : 1)
     }
+
+    // MARK: 缺字检测
+
+    private func missingCard(_ report: MissingReport) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("缺字检测").font(.caption.bold()).foregroundStyle(theme.muted)
+                Spacer()
+                Text(String(format: "GB2312 覆盖 %.1f%%", report.coveragePct))
+                    .font(.subheadline.bold())
+                    .foregroundStyle(report.missingHanziCount == 0 ? theme.accent2 : theme.accent)
+            }
+            if report.missingHanziCount == 0 {
+                Text("常用汉字全部覆盖").font(.caption).foregroundStyle(theme.muted)
+            } else {
+                Text("缺 \(report.missingHanziCount) 个常用字，系统上会回退其他字体显示：")
+                    .font(.caption).foregroundStyle(theme.muted)
+                Text(report.missingHanziSample)
+                    .font(.caption).foregroundStyle(theme.text)
+                    .lineLimit(3)
+            }
+            if !report.missingAscii.isEmpty {
+                Text("缺 ASCII：\(report.missingAscii)")
+                    .font(.caption).foregroundStyle(theme.muted)
+            }
+            if !report.missingPunct.isEmpty {
+                Text("缺标点：\(report.missingPunct)")
+                    .font(.caption).foregroundStyle(theme.muted)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    // MARK: 转换输出
 
     private var outputSection: some View {
         VStack(spacing: 10) {
             Button {
-                // TODO(M1/M3): 调用 FontEngine.convert，产物命名按兼容层
-                // ios9-17 -> PingFang.ttc，ios18-27 -> PingFangUI.ttc
+                appState.startConvert(options: options)
             } label: {
-                Text("开始转换").font(.headline)
+                Text(appState.isConverting ? "转换中…" : "开始转换")
+                    .font(.headline)
                     .frame(maxWidth: .infinity).padding(.vertical, 14)
                     .background(theme.accent, in: RoundedRectangle(cornerRadius: 16))
                     .foregroundStyle(theme.onAccent)
             }
+            .disabled(appState.selectedEntry == nil || appState.isConverting)
+            .opacity(appState.selectedEntry == nil ? 0.45 : 1)
+
+            if appState.isConverting {
+                ProgressView(value: appState.convertProgress)
+                    .tint(theme.accent)
+                Text(appState.convertStage)
+                    .font(.caption).foregroundStyle(theme.muted)
+            }
+
+            if let url = appState.lastResultURL, let report = appState.lastReport {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("\(report.outputName) · \(report.faceCount) 面 · \(byteString(report.outputBytes))",
+                          systemImage: "checkmark.circle.fill")
+                        .font(.subheadline.bold()).foregroundStyle(theme.text)
+                    if !report.pseudoWeights.isEmpty {
+                        Text("已用真实加粗生成伪字重：\(report.pseudoWeights.joined(separator: "、"))")
+                            .font(.caption).foregroundStyle(theme.muted)
+                    }
+                    ForEach(report.notes, id: \.self) { note in
+                        Text(note).font(.caption).foregroundStyle(theme.muted)
+                    }
+                    ShareLink(item: url) {
+                        Label("导出 / 分享 \(report.outputName)", systemImage: "square.and.arrow.up")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity).padding(.vertical, 12)
+                            .background(theme.surface2, in: RoundedRectangle(cornerRadius: 14))
+                            .foregroundStyle(theme.accent)
+                    }
+                    Text("已保存到 App 的 Exports 目录，可通过分享存到“文件”。")
+                        .font(.caption2).foregroundStyle(theme.muted)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
+                .background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
+            }
+
             Text("iOS 27 无巨魔时：证书版转换导出后，用 Facet 替换。")
                 .font(.caption).foregroundStyle(theme.muted)
         }
