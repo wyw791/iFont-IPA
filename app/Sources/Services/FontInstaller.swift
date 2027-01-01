@@ -22,6 +22,20 @@ struct FontBackup: Identifiable {
 
 enum FontInstaller {
     static let fontNames = ["PingFang.ttc", "PingFangUI.ttc"]
+    static let fontExtensions: Set<String> = ["ttf", "otf", "ttc", "otc"]
+
+    static func isFontFileName(_ name: String) -> Bool {
+        fontExtensions.contains((name as NSString).pathExtension.lowercased())
+    }
+
+    /// 字体魔数：ttcf 集合 / TrueType / OTTO(CFF) / true / typ1。
+    static func isFontData(_ head: Data) -> Bool {
+        guard head.count >= 4 else { return false }
+        let b = [UInt8](head.prefix(4))
+        if b == [0x00, 0x01, 0x00, 0x00] { return true }
+        let tag = String(bytes: b, encoding: .ascii) ?? ""
+        return ["ttcf", "OTTO", "true", "typ1"].contains(tag)
+    }
 
     // MARK: 目标检测
 
@@ -40,29 +54,43 @@ enum FontInstaller {
         return roots
     }
 
+    /// 扫描挂载目录下整个 Fonts 树：中文字体、英文 SF、表情等所有系统字体
+    /// 都能按文件名匹配替换，不限 PingFang。系统原目录只列 PingFang 一对供确认。
     static func detectTargets() -> [FontInstallTarget] {
         var out: [FontInstallTarget] = []
         var seen = Set<String>()
+        let fm = FileManager.default
         for root in candidateRoots() {
-            for sub in ["mnt/System/Library/Fonts/LanguageSupport",
-                        "System/Library/Fonts/LanguageSupport"] {
-                for name in fontNames {
-                    let path = "\(root)/\(sub)/\(name)"
-                    guard !seen.contains(path),
-                          FileManager.default.fileExists(atPath: path) else { continue }
+            for sub in ["mnt/System/Library/Fonts", "System/Library/Fonts"] {
+                let base = "\(root)/\(sub)"
+                guard let en = fm.enumerator(atPath: base) else { continue }
+                for case let rel as String in en {
+                    let name = (rel as NSString).lastPathComponent
+                    guard isFontFileName(name) else { continue }
+                    let path = "\(base)/\(rel)"
+                    guard !seen.contains(path) else { continue }
+                    var isDir: ObjCBool = false
+                    guard fm.fileExists(atPath: path, isDirectory: &isDir), !isDir.boolValue
+                    else { continue }
                     seen.insert(path)
                     out.append(target(path: path, name: name))
                 }
             }
         }
-        // 系统原目录（密封卷，只读）：列出供用户确认当前系统字体存在
         for name in fontNames {
             let path = "/System/Library/Fonts/LanguageSupport/\(name)"
-            if FileManager.default.fileExists(atPath: path), !seen.contains(path) {
+            if fm.fileExists(atPath: path), !seen.contains(path) {
                 out.append(target(path: path, name: name))
             }
         }
-        return out
+        // PingFang 一对排最前，其余按名排序；可写在前
+        return out.sorted {
+            let pa = fontNames.contains($0.fontName) ? 0 : 1
+            let pb = fontNames.contains($1.fontName) ? 0 : 1
+            if pa != pb { return pa < pb }
+            if $0.writable != $1.writable { return $0.writable }
+            return $0.fontName < $1.fontName
+        }
     }
 
     private static func target(path: String, name: String) -> FontInstallTarget {
@@ -95,14 +123,14 @@ enum FontInstaller {
         guard let files = try? fm.contentsOfDirectory(at: backupDir,
                                                       includingPropertiesForKeys: [.fileSizeKey, .creationDateKey])
         else { return [] }
-        return files.filter { $0.pathExtension == "ttc" }.compactMap { url in
+        return files.filter { fontExtensions.contains($0.pathExtension.lowercased()) }.compactMap { url in
             // 文件名：<yyyyMMdd-HHmmss>__<原名>__<orig|prev>.ttc
             let base = url.deletingPathExtension().lastPathComponent
             let parts = base.components(separatedBy: "__")
             guard parts.count >= 2 else { return nil }
             let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .creationDateKey])
             return FontBackup(id: url.path, url: url,
-                              fontName: parts[1] + ".ttc",
+                              fontName: parts[1] + "." + url.pathExtension,
                               date: vals?.creationDate ?? Date.distantPast,
                               bytes: vals?.fileSize ?? 0,
                               isOriginal: parts.count >= 3 && parts[2] == "orig")
@@ -113,8 +141,10 @@ enum FontInstaller {
         let hasOriginal = listBackups().contains { $0.fontName == target.fontName && $0.isOriginal }
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyyMMdd-HHmmss"
-        let stem = target.fontName.replacingOccurrences(of: ".ttc", with: "")
-        let name = "\(fmt.string(from: Date()))__\(stem)__\(hasOriginal ? "prev" : "orig").ttc"
+        let ext = (target.fontName as NSString).pathExtension
+        let stem = (target.fontName as NSString).deletingPathExtension
+            .replacingOccurrences(of: "__", with: "_")
+        let name = "\(fmt.string(from: Date()))__\(stem)__\(hasOriginal ? "prev" : "orig").\(ext)"
         let dest = backupDir.appendingPathComponent(name)
         try FileManager.default.copyItem(atPath: target.path, toPath: dest.path)
         return dest
@@ -126,19 +156,27 @@ enum FontInstaller {
         case notTTC, notWritable, sizeMismatch
         var errorDescription: String? {
             switch self {
-            case .notTTC: return "所选文件不是 TTC 字体集合，已取消替换。"
+            case .notTTC: return "所选文件不是字体文件（ttf/otf/ttc），已取消替换。"
             case .notWritable: return "目标目录不可写：请先在多巴胺里挂载字体目录，并确认装的是巨魔版。"
             case .sizeMismatch: return "写入后大小校验不一致，已尝试回滚备份。"
             }
         }
     }
 
-    /// 一键替换：先自动备份当前字体，再直接覆写（目录不可写时不能用临时文件），校验失败自动回滚。
-    @discardableResult
-    static func install(convertedURL: URL, to target: FontInstallTarget) throws -> URL {
+    struct InstallResult {
+        let backup: URL
+        let beforeBytes: Int
+        let afterBytes: Int
+        let verified: Bool
+    }
+
+    /// 一键替换：先自动备份当前字体，再直接覆写（目录不可写时不能用临时文件），
+    /// 写后回读校验大小与采样哈希，失败自动回滚。大小没变/哈希对不上绝不报成功。
+    static func installVerified(convertedURL: URL, to target: FontInstallTarget) throws -> InstallResult {
         guard target.writable else { throw InstallError.notWritable }
         let head = try FileHandle(forReadingFrom: convertedURL).read(upToCount: 4) ?? Data()
-        guard String(data: head, encoding: .ascii) == "ttcf" else { throw InstallError.notTTC }
+        guard isFontData(head) else { throw InstallError.notTTC }
+        let before = fileBytes(target.path)
         let backup = try makeBackup(of: target)
         do {
             try atomicReplace(targetPath: target.path, with: convertedURL)
@@ -146,23 +184,75 @@ enum FontInstaller {
             try? atomicReplace(targetPath: target.path, with: backup)
             throw error
         }
-        func fileBytes(_ path: String) -> Int {
-            let attrs = try? FileManager.default.attributesOfItem(atPath: path)
-            return (attrs?[.size] as? NSNumber)?.intValue ?? -1
-        }
         let srcBytes = fileBytes(convertedURL.path)
         let dstBytes = fileBytes(target.path)
-        if srcBytes != dstBytes {
+        let hashOK = sampleHash(convertedURL.path) == sampleHash(target.path)
+        if srcBytes != dstBytes || !hashOK {
             try? atomicReplace(targetPath: target.path, with: backup)
             throw InstallError.sizeMismatch
         }
-        return backup
+        clearFontCaches()
+        return InstallResult(backup: backup, beforeBytes: before,
+                             afterBytes: dstBytes, verified: true)
+    }
+
+    @discardableResult
+    static func install(convertedURL: URL, to target: FontInstallTarget) throws -> URL {
+        try installVerified(convertedURL: convertedURL, to: target).backup
+    }
+
+    static func fileBytes(_ path: String) -> Int {
+        var st = stat()
+        guard stat(path, &st) == 0 else { return -1 }
+        return Int(st.st_size)
+    }
+
+    /// 头/中/尾各 64KB 的 FNV-1a 采样哈希，回读校验写入真的落盘。
+    static func sampleHash(_ path: String) -> UInt64 {
+        let fd = open(path, O_RDONLY)
+        guard fd >= 0 else { return 0 }
+        defer { close(fd) }
+        var st = stat()
+        guard fstat(fd, &st) == 0 else { return 0 }
+        let size = Int64(st.st_size)
+        var hash: UInt64 = 1469598103934665603
+        let chunk = 65536
+        let buf = UnsafeMutableRawPointer.allocate(byteCount: chunk, alignment: 4096)
+        defer { buf.deallocate() }
+        for off in [Int64(0), max(0, size / 2 - Int64(chunk / 2)), max(0, size - Int64(chunk))] {
+            lseek(fd, off_t(off), SEEK_SET)
+            let n = read(fd, buf, chunk)
+            if n > 0 {
+                let bytes = buf.assumingMemoryBound(to: UInt8.self)
+                for i in 0..<n {
+                    hash ^= UInt64(bytes[i])
+                    hash &*= 1099511628211
+                }
+            }
+            hash ^= UInt64(bitPattern: size)
+        }
+        return hash
+    }
+
+    /// 尽量清字体缓存（无权限就跳过，注销/重启用户空间仍是生效关键）。
+    static func clearFontCaches() {
+        let fm = FileManager.default
+        for path in ["/var/mobile/Library/Caches/com.apple.fontd",
+                     "/var/mobile/Library/Caches/com.apple.FontRegistry",
+                     "/var/db/fontd"] {
+            if fm.fileExists(atPath: path) { try? fm.removeItem(atPath: path) }
+        }
     }
 
     static func restore(backup: FontBackup, to target: FontInstallTarget) throws {
         guard target.writable else { throw InstallError.notWritable }
         _ = try makeBackup(of: target)   // 恢复前也备份当前状态，可再切回
         try atomicReplace(targetPath: target.path, with: backup.url)
+        guard fileBytes(target.path) == backup.bytes,
+              sampleHash(target.path) == sampleHash(backup.url.path) else {
+            throw InstallError.sizeMismatch
+        }
+        clearFontCaches()
     }
 
     /// 替换内容。挂载目录常见情况：字体文件本身可写（access W_OK 通过），
@@ -273,15 +363,26 @@ enum FontInstaller {
                        userInfo: [NSLocalizedDescriptionKey: "\(what)（errno \(e)：\(String(cString: strerror(e)))）。"])
     }
 
-    static func deleteBackup(_ backup: FontBackup) {
-        try? FileManager.default.removeItem(at: backup.url)
+    @discardableResult
+    static func deleteBackup(_ backup: FontBackup) -> Bool {
+        do {
+            try FileManager.default.removeItem(at: backup.url)
+            return !FileManager.default.fileExists(atPath: backup.url.path)
+        } catch {
+            return false
+        }
     }
 
     // MARK: 注销生效
 
     /// 尝试调用 jbroot 内的 sbreload；找不到则返回 false，界面提示手动注销。
     static func respring() -> Bool {
-        var candidates = candidateRoots().map { "\($0)/usr/bin/sbreload" }
+        var candidates: [String] = []
+        for root in candidateRoots() {
+            candidates += ["\(root)/usr/bin/sbreload",
+                           "\(root)/var/jb/usr/bin/sbreload",
+                           "\(root)/mnt/usr/bin/sbreload"]
+        }
         candidates.append("/var/jb/usr/bin/sbreload")
         for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
             var pid: pid_t = 0
