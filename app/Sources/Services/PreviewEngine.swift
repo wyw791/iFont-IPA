@@ -34,6 +34,10 @@ final class PreviewEngine: ObservableObject {
                 faceIndex: Int? = nil,
                 emboldenPermille: Double, text: String) {
         guard let parsed = parsed, let entryID = entryID else {
+            // 删除当前字体时取消在途重建，防止旧字体预览写回。
+            pendingWork?.cancel()
+            pendingWork = nil
+            generation += 1
             ctFont = nil
             lastKey = ""
             emboldenCap = 0

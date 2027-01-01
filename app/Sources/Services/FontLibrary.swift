@@ -157,7 +157,8 @@ final class AppState: ObservableObject {
     }
 
     var selectedFace: FontFace? {
-        guard let parsed = parsed else { return nil }
+        guard let parsed = parsed,
+              parsed.faces.indices.contains(selectedFaceIndex) else { return nil }
         return parsed.faces[selectedFaceIndex]
     }
 
@@ -200,9 +201,13 @@ final class AppState: ObservableObject {
                 return try? decoder.decode(FontEntry.self, from: d)
             }
         }
+        // 去重 id：旧 index 若有重复 id，ForEach 差分（尤其删除整组时）
+        // 会因标识冲突闪退，启动时先清掉。
+        var seenIDs = Set<String>()
         entries = decoded.filter {
-            !$0.fileName.isEmpty && FileManager.default.fileExists(
-                atPath: Self.fontsURL.appendingPathComponent($0.fileName).path)
+            !$0.fileName.isEmpty && seenIDs.insert($0.id).inserted
+                && FileManager.default.fileExists(
+                    atPath: Self.fontsURL.appendingPathComponent($0.fileName).path)
         }
     }
 
@@ -628,31 +633,57 @@ final class AppState: ObservableObject {
 
     /// 批量删除（多选删除 / 整组删除共用）：选中任一面即删其整个文件
     /// （同文件多面一起删，与单删行为一致），只存一次 index。
+    /// 顺序很关键（真机点删除闪退修复）：
+    /// 1) 先断开选中/已解析/预览对被删字体的引用，再动数据源，
+    ///    避免视图在差分更新时还引用已删条目；
+    /// 2) entries 一次性赋值（单次发布），不在 LazyVStack 差分中途多次变更；
+    /// 3) 文件最后在后台删：行视图的字形预览可能还映射着文件，
+    ///    主线程同步删大文件也会卡住弹窗收起动画；
+    /// 4) 删除后只恢复选中 ID、不立即解析下一字体（大包解析的内存
+    ///    峰值叠在删除差分上会闪退），进预览/转换页时 ensureParsed 再解析。
     func delete(ids: Set<String>) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { self.delete(ids: ids) }
+            return
+        }
         let targets = entries.filter { ids.contains($0.id) }
         guard !targets.isEmpty else { return }
         let fileNames = Set(targets.map { $0.fileName })
         let removedIDs = Set(entries.filter { fileNames.contains($0.fileName) }
             .map { $0.id })
+        let deletingSelected = selectedID.map { removedIDs.contains($0) } ?? false
+        let deletingParsed = parsedFileName.map { fileNames.contains($0) } ?? false
+        if deletingSelected || deletingParsed {
+            parsed = nil
+            parsedEntryID = nil
+            parsedFileName = nil
+            missingReport = nil
+            if deletingSelected { selectedID = nil }
+            previewEngine.update(parsed: nil, entryID: nil,
+                                 emboldenPermille: 0, text: "")
+            parsedVersion += 1
+        }
+        if let parsing = parsingFileName, fileNames.contains(parsing) {
+            parsingFileName = nil
+        }
         for fileName in fileNames {
             FontRender.invalidate(fileName: fileName)
             missingCache = missingCache.filter {
                 !$0.key.hasPrefix(fileName + "|")
             }
-            try? FileManager.default.removeItem(
-                at: Self.fontsURL.appendingPathComponent(fileName))
         }
         CFFOutlines.clearCache()
-        entries.removeAll { fileNames.contains($0.fileName) }
+        entries = entries.filter { !fileNames.contains($0.fileName) }
         saveIndex()
-        if let sel = selectedID, removedIDs.contains(sel) {
-            parsed = nil
-            parsedEntryID = nil
-            parsedFileName = nil
-            missingReport = nil
-            selectedID = nil
-            parsedVersion += 1
-            if let first = entries.first { select(id: first.id) }
+        if deletingSelected {
+            selectedID = entries.first?.id
+        }
+        let fontsURL = Self.fontsURL
+        DispatchQueue.global(qos: .utility).async {
+            for fileName in fileNames {
+                try? FileManager.default.removeItem(
+                    at: fontsURL.appendingPathComponent(fileName))
+            }
         }
     }
 

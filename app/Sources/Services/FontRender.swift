@@ -12,6 +12,8 @@ enum FontRender {
     private static var cache: [String: CTFont] = [:]
     private static var order: [String] = []
     private static var inFlight: Set<String> = []
+    /// 每文件代次：删除时递增，在途请求完成后若代次已变则不写回缓存。
+    private static var generations: [String: Int] = [:]
     private static let lock = NSLock()
     private static let maxCached = 12
     private static let queue = DispatchQueue(label: "ifont.glyph", qos: .utility)
@@ -24,6 +26,7 @@ enum FontRender {
 
     static func invalidate(fileName: String) {
         lock.lock()
+        generations[fileName, default: 0] += 1
         let keys = cache.keys.filter { $0.hasPrefix(fileName + "|") }
         for k in keys { cache.removeValue(forKey: k) }
         order.removeAll { $0.hasPrefix(fileName + "|") }
@@ -67,13 +70,19 @@ enum FontRender {
         lock.lock()
         if inFlight.contains(k) { lock.unlock(); return }
         inFlight.insert(k)
+        let generation = generations[entry.fileName, default: 0]
         lock.unlock()
         queue.async {
             var result: CTFont? = nil
             if let data = try? Data(contentsOf: fileURL, options: [.mappedIfSafe]) {
                 result = makeFont(entry: entry, data: data)
             }
-            lock.lock(); inFlight.remove(k); lock.unlock()
+            lock.lock()
+            inFlight.remove(k)
+            // 请求期间字体被删除：不写回缓存、不把已删字形交回视图。
+            let stillValid = generations[entry.fileName, default: 0] == generation
+            lock.unlock()
+            if !stillValid { result = nil }
             if let result = result { store(k, result) }
             DispatchQueue.main.async { completion(result) }
         }
