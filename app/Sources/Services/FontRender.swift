@@ -194,7 +194,7 @@ enum FontRender {
             if rec.len > 0 {
                 data.withUnsafeBytes { raw in
                     if let start = raw.baseAddress {
-                        tableData.append(start.advanced(by: rec.off), count: rec.len)
+                        tableData.append(start.advanced(by: rec.off).assumingMemoryBound(to: UInt8.self), count: rec.len)
                     }
                 }
             }
@@ -208,7 +208,7 @@ enum FontRender {
         if !tableData.isEmpty {
             tableData.withUnsafeBytes { raw in
                 if let start = raw.baseAddress {
-                    out.append(start, count: tableData.count)
+                    out.append(start.assumingMemoryBound(to: UInt8.self), count: tableData.count)
                 }
             }
         }
