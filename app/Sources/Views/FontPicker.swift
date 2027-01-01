@@ -180,7 +180,10 @@ struct FontLibraryBar: View {
         }
         .contextMenu {
             Button(role: .destructive) {
-                appState.delete(id: entry.id)
+                let id = entry.id
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    appState.delete(id: id)
+                }
             } label: {
                 Label("从字体库删除", systemImage: "trash")
             }

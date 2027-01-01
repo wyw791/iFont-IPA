@@ -125,11 +125,17 @@ struct LibraryView: View {
                 Alert(title: Text(pending.title),
                       message: Text(pending.message),
                       primaryButton: .destructive(Text("删除")) {
-                          appState.delete(ids: pending.entryIDs)
-                          selectedIDs.subtract(pending.entryIDs)
-                          if appState.entries.isEmpty {
-                              selectionMode = false
-                              selectedIDs = []
+                          // 等确认弹窗收起动画结束再删：弹窗未消失时整组
+                          // 删行（大包几百面）与 LazyVStack 差分叠加会闪退。
+                          let ids = pending.entryIDs
+                          selectedIDs.subtract(ids)
+                          DispatchQueue.main.asyncAfter(
+                              deadline: .now() + 0.45) {
+                              appState.delete(ids: ids)
+                              if appState.entries.isEmpty {
+                                  selectionMode = false
+                                  selectedIDs = []
+                              }
                           }
                       },
                       secondaryButton: .cancel(Text("取消")))

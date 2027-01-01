@@ -210,7 +210,13 @@ struct HomeView: View {
                     .buttonStyle(.plain)
                     .contextMenu {
                         Button(role: .destructive) {
-                            appState.delete(id: entry.id)
+                            // 等长按菜单收起后再删，避免菜单预览行
+                            // 与数据源差分同时变更闪退。
+                            let id = entry.id
+                            DispatchQueue.main.asyncAfter(
+                                deadline: .now() + 0.45) {
+                                appState.delete(id: id)
+                            }
                         } label: {
                             Label("从字体库删除", systemImage: "trash")
                         }
