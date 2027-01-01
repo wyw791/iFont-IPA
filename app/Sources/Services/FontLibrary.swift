@@ -669,6 +669,10 @@ final class AppState: ObservableObject {
         let fileNames = Set(targets.map { $0.fileName })
         let removedIDs = Set(entries.filter { fileNames.contains($0.fileName) }
             .map { $0.id })
+        // 先让在途字形请求失效：0.4.4 崩溃日志显示删除后列表重建
+        // 触发的 glyph 队列 extractFace 断言，排队中的已删字体
+        // 请求必须在读文件前就放弃（见 FontRender.requestFont）。
+        for name in fileNames { FontRender.invalidate(fileName: name) }
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {

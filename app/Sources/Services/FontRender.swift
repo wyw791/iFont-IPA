@@ -74,7 +74,12 @@ enum FontRender {
         lock.unlock()
         queue.async {
             var result: CTFont? = nil
-            if let data = try? Data(contentsOf: fileURL, options: [.mappedIfSafe]) {
+            // 排队期间字体已被删除：直接放弃，不再读文件/提取字形。
+            lock.lock()
+            let queuedValid = generations[entry.fileName, default: 0] == generation
+            lock.unlock()
+            if queuedValid,
+               let data = try? Data(contentsOf: fileURL, options: [.mappedIfSafe]) {
                 result = makeFont(entry: entry, data: data)
             }
             lock.lock()
@@ -91,7 +96,8 @@ enum FontRender {
     private static func makeFont(entry: FontEntry, data: Data) -> CTFont? {
         let faceData = entry.faceCount > 1
             ? extractFace(data: data, faceIndex: entry.faceIndexValue) : data
-        guard let provider = CGDataProvider(data: faceData as CFData),
+        guard !faceData.isEmpty,
+              let provider = CGDataProvider(data: faceData as CFData),
               let cgFont = CGFont(provider) else { return nil }
         return CTFontCreateWithGraphicsFont(cgFont, 100, nil, nil)
     }
@@ -122,13 +128,19 @@ enum FontRender {
     /// 把 TTC 的某一面重组成独立 SFNT（表数据原样拷贝，偏移重排）。
     static func extractFace(data: Data, faceIndex: Int) -> Data {
         // 只拷贝表目录字节，不整份拷贝大文件（内存映射 + 切片）。
+        // data 可能是切片（startIndex 非 0），所有下标须加 base；
+        // 表目录不合法时返回空数据让调用方放弃，绝不把整份 TTC
+        // 当单面喂给 CGFont，也不再走可能断言的切片追加路径
+        //（0.4.4 真机崩溃日志：ifont.glyph 队列 extractFace 内
+        // Data.InlineSlice.append 触发 EXC_BREAKPOINT）。
+        let base = data.startIndex
         let offset = faceOffset(data: data, faceIndex: faceIndex)
-        guard offset >= 0, offset + 12 <= data.count else { return data }
-        let head = [UInt8](data[offset..<(offset + 12)])
+        guard offset >= 0, offset + 12 <= data.count else { return Data() }
+        let head = [UInt8](data[(base + offset)..<(base + offset + 12)])
         let numTables = u16be(head, 4)
         guard numTables > 0, numTables < 256,
-              offset + 12 + numTables * 16 <= data.count else { return data }
-        let b = [UInt8](data[offset..<(offset + 12 + numTables * 16)])
+              offset + 12 + numTables * 16 <= data.count else { return Data() }
+        let b = [UInt8](data[(base + offset)..<(base + offset + 12 + numTables * 16)])
         struct Rec { let tag: [UInt8]; let checksum: UInt32; let off: Int; let len: Int }
         var allRecs: [Rec] = []
         for i in 0..<numTables {
@@ -142,9 +154,15 @@ enum FontRender {
         let keep: Set<String> = ["head", "hhea", "maxp", "hmtx", "cmap", "name",
                                  "OS/2", "post", "glyf", "loca", "CFF ", "CFF2",
                                  "fvar", "gvar", "COLR", "CPAL", "VORG", "vhea", "vmtx"]
+        // 表记录必须完整落在文件内且长度合理；任一保留表越界
+        // 说明面偏移/条目对不上，整面放弃而不是截断拼接。
         let recs = allRecs.filter {
             keep.contains(String(bytes: $0.tag, encoding: .isoLatin1) ?? "")
         }
+        guard !recs.isEmpty,
+              recs.allSatisfy({ $0.off >= 0 && $0.len >= 0
+                  && $0.off <= data.count && $0.len <= data.count - $0.off })
+        else { return Data() }
         var out = Data()
         func append16(_ v: Int) {
             out.append(UInt8((v >> 8) & 0xff)); out.append(UInt8(v & 0xff))
@@ -164,15 +182,21 @@ enum FontRender {
         append16(log2)                         // entrySelector
         append16(keptTables * 16 - pow2 * 16)   // rangeShift
         var tableData = Data()
+        tableData.reserveCapacity(recs.reduce(0) { $0 + ($1.len + 3) / 4 * 4 })
         var dataOffset = 12 + keptTables * 16
         for rec in recs {
             appendBytes(&out, rec.tag)
             append32(rec.checksum)
             append32(UInt32(dataOffset))
             append32(UInt32(rec.len))
-            let end = min(rec.off + rec.len, data.count)
-            if rec.off >= 0, rec.off < end {
-                tableData.append(data[rec.off..<end])
+            // 用原始字节拷贝，不 append Data 切片：0.4.4 崩溃正是
+            // 空 Data（InlineSlice）追加映射文件切片时断言。
+            if rec.len > 0 {
+                data.withUnsafeBytes { raw in
+                    if let start = raw.baseAddress {
+                        tableData.append(start.advanced(by: rec.off), count: rec.len)
+                    }
+                }
             }
             let padded = (rec.len + 3) / 4 * 4
             if padded > rec.len {
@@ -180,7 +204,14 @@ enum FontRender {
             }
             dataOffset += padded
         }
-        out.append(tableData)
+        out.reserveCapacity(out.count + tableData.count)
+        if !tableData.isEmpty {
+            tableData.withUnsafeBytes { raw in
+                if let start = raw.baseAddress {
+                    out.append(start, count: tableData.count)
+                }
+            }
+        }
         return out
     }
 
