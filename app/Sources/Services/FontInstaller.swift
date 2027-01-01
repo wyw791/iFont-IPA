@@ -375,8 +375,12 @@ enum FontInstaller {
 
     // MARK: 生效（重启用户空间优先，注销备用）
 
-    /// 通用工具启动：在 jbroot 候选路径里找可执行文件并 posix_spawn。
-    private static func spawnTool(_ name: String, args: [String] = []) -> Bool {
+    /// 工具执行结果：界面必须给用户可见反馈，不能点了没反应。
+    struct ToolResult { let ok: Bool; let detail: String }
+
+    /// 通用工具启动：在 jbroot 候选路径里找可执行文件并 posix_spawn，
+    /// 捕获 stderr 并等退出码；工具秒退报错（如无权限）不再被吞成“成功”。
+    private static func spawnTool(_ name: String, args: [String] = []) -> ToolResult {
         var candidates: [String] = []
         for root in candidateRoots() {
             candidates += ["\(root)/usr/bin/\(name)",
@@ -386,29 +390,73 @@ enum FontInstaller {
                            "\(root)/bin/\(name)"]
         }
         candidates += ["/var/jb/usr/bin/\(name)", "/usr/bin/\(name)", "/usr/sbin/\(name)"]
-        var seen = Set<String>()
+        var seen = Set<String>(); var found: [String] = []; var errors: [String] = []
         for path in candidates where !seen.contains(path) {
             seen.insert(path)
             guard FileManager.default.isExecutableFile(atPath: path) else { continue }
+            found.append(path)
+            var fds: [Int32] = [0, 0]
+            guard pipe(&fds) == 0 else { continue }
+            var actions: posix_spawn_file_actions_t?
+            posix_spawn_file_actions_init(&actions)
+            posix_spawn_file_actions_adddup2(&actions, fds[1], STDERR_FILENO)
+            posix_spawn_file_actions_adddup2(&actions, fds[1], STDOUT_FILENO)
+            posix_spawn_file_actions_addclose(&actions, fds[0])
+            posix_spawn_file_actions_addclose(&actions, fds[1])
             var pid: pid_t = 0
             var argv: [UnsafeMutablePointer<CChar>?] = [strdup(path)] + args.map { strdup($0) } + [nil]
-            defer { argv.forEach { free($0) } }
-            if posix_spawn(&pid, path, nil, nil, &argv, nil) == 0 { return true }
+            let rc = posix_spawn(&pid, path, &actions, nil, &argv, nil)
+            argv.forEach { free($0) }
+            posix_spawn_file_actions_destroy(&actions)
+            close(fds[1])
+            guard rc == 0 else {
+                close(fds[0])
+                errors.append("\(path) 启动失败 errno \(rc)")
+                continue
+            }
+            // 等最多约 2 秒：成功重启用户空间时进程/系统会先消失；
+            // 秒退且非 0 = 工具报错，继续试下一个候选/工具。
+            var status: Int32 = 0; var exited = false
+            for _ in 0..<40 {
+                let w = waitpid(pid, &status, WNOHANG)
+                if w == pid { exited = true; break }
+                if w < 0 { break }
+                usleep(50_000)
+            }
+            var out = ""
+            let flags = fcntl(fds[0], F_GETFL, 0)
+            _ = fcntl(fds[0], F_SETFL, flags | O_NONBLOCK)
+            var buf = [UInt8](repeating: 0, count: 4096)
+            let n = read(fds[0], &buf, buf.count)
+            if n > 0 { out = String(decoding: buf[0..<n], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }
+            close(fds[0])
+            if !exited {
+                return ToolResult(ok: true, detail: "已启动 \(name)，正在重启…黑屏几秒回锁屏属正常。")
+            }
+            let code = (status >> 8) & 0xff
+            if code == 0 {
+                return ToolResult(ok: true, detail: "已执行 \(name)，正在重启…黑屏几秒回锁屏属正常。")
+            }
+            errors.append("\(name) 退出码 \(code)\(out.isEmpty ? "" : "：\(out.prefix(200))")")
         }
-        return false
+        if found.isEmpty {
+            return ToolResult(ok: false, detail: "没找到 \(name) 工具（已查 jbroot 的 usr/bin 等路径）。请打开多巴胺点「重启用户空间」。")
+        }
+        return ToolResult(ok: false, detail: errors.joined(separator: "；") + "。请打开多巴胺点「重启用户空间」，并把这行提示截图发来。")
     }
 
     /// 重启用户空间（字体生效的关键，真机实测注销不生效）：
-    /// 优先 ldrestart（launchd 重启），其次 launchctl reboot userspace。
-    /// 找不到/启动失败返回 false，界面提示去多巴胺手动重启用户空间。
-    static func restartUserspace() -> Bool {
-        if spawnTool("ldrestart") { return true }
-        if spawnTool("launchctl", args: ["reboot", "userspace"]) { return true }
-        return false
+    /// 优先 ldrestart，其次 launchctl reboot userspace，失败带具体原因。
+    static func restartUserspace() -> ToolResult {
+        let r = spawnTool("ldrestart")
+        if r.ok { return r }
+        let r2 = spawnTool("launchctl", args: ["reboot", "userspace"])
+        if r2.ok { return r2 }
+        return ToolResult(ok: false, detail: r.detail + " " + r2.detail)
     }
 
-    /// 注销（备用）：调用 jbroot 内的 sbreload；找不到则返回 false。
-    static func respring() -> Bool {
+    /// 注销（备用）：调用 jbroot 内的 sbreload。
+    static func respring() -> ToolResult {
         spawnTool("sbreload")
     }
 }
