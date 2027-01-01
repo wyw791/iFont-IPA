@@ -69,8 +69,16 @@ enum FontInstaller {
         let attrs = try? FileManager.default.attributesOfItem(atPath: path)
         let bytes = (attrs?[.size] as? NSNumber)?.intValue ?? 0
         return FontInstallTarget(id: path, fontName: name, path: path,
-                                 writable: access(path, W_OK) == 0,
+                                 writable: isWritableFile(path),
                                  currentBytes: bytes)
+    }
+
+    /// 真实可写探测：能以 O_WRONLY 打开（不截断）才算可写，
+    /// access(W_OK) 在挂载目录上可能误报。
+    private static func isWritableFile(_ path: String) -> Bool {
+        let fd = open(path, O_WRONLY)
+        if fd >= 0 { close(fd); return true }
+        return access(path, W_OK) == 0 && access((path as NSString).deletingLastPathComponent, W_OK) == 0
     }
 
     // MARK: 备份
@@ -125,7 +133,7 @@ enum FontInstaller {
         }
     }
 
-    /// 一键替换：先自动备份当前字体，再原子覆盖，校验失败自动回滚。
+    /// 一键替换：先自动备份当前字体，再直接覆写（目录不可写时不能用临时文件），校验失败自动回滚。
     @discardableResult
     static func install(convertedURL: URL, to target: FontInstallTarget) throws -> URL {
         guard target.writable else { throw InstallError.notWritable }
@@ -157,15 +165,112 @@ enum FontInstaller {
         try atomicReplace(targetPath: target.path, with: backup.url)
     }
 
+    /// 替换内容。挂载目录常见情况：字体文件本身可写（access W_OK 通过），
+    /// 但 LanguageSupport 目录不可写，无法在目录里新建临时文件，
+    /// 原子覆盖（同目录 tmp + rename）会报无权限（真机实测）。
+    /// 因此优先直接打开已有文件截断覆写（保留 inode/权限/挂载绑定），
+    /// 失败再退回 tmp + rename；两条都失败时把 errno 与权限状态报给界面。
     private static func atomicReplace(targetPath: String, with src: URL) throws {
+        var errors: [String] = []
+        do {
+            try overwriteInPlace(targetPath: targetPath, with: src)
+            return
+        } catch {
+            errors.append("直接覆写：\(error.localizedDescription)")
+        }
+        do {
+            try replaceViaTmpRename(targetPath: targetPath, with: src)
+            return
+        } catch {
+            errors.append("临时文件覆盖：\(error.localizedDescription)")
+        }
+        let dir = (targetPath as NSString).deletingLastPathComponent
+        let fileW = access(targetPath, W_OK) == 0 ? "可写" : "不可写"
+        let dirW = access(dir, W_OK) == 0 ? "可写" : "不可写"
+        throw NSError(domain: "FontInstaller", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey:
+                        "替换失败（文件\(fileW)/目录\(dirW)）。" + errors.joined(separator: "；")])
+    }
+
+    /// 直接覆写已有文件：O_WRONLY|O_TRUNC 流式写入 + fsync + 大小校验。
+    private static func overwriteInPlace(targetPath: String, with src: URL) throws {
+        // 尽量清掉只读位/不可变标志（无权限时忽略，靠 open 结果判断）
+        chmod(targetPath, 0o644)
+        chflags(targetPath, 0)
+        let srcFD = open(src.path, O_RDONLY)
+        guard srcFD >= 0 else {
+            throw posixError("打开源文件失败")
+        }
+        defer { close(srcFD) }
+        var srcStat = stat()
+        guard fstat(srcFD, &srcStat) == 0 else { throw posixError("读取源文件大小失败") }
+        let srcSize = Int64(srcStat.st_size)
+
+        let dstFD = open(targetPath, O_WRONLY | O_TRUNC)
+        guard dstFD >= 0 else { throw posixError("打开目标字体失败") }
+        var failure: Error?
+        var written: Int64 = 0
+        let bufSize = 1 << 20
+        let buf = UnsafeMutableRawPointer.allocate(byteCount: bufSize, alignment: 4096)
+        defer { buf.deallocate() }
+        while failure == nil {
+            let n = read(srcFD, buf, bufSize)
+            if n == 0 { break }
+            if n < 0 {
+                if errno == EINTR { continue }
+                failure = posixError("读取源文件失败")
+                break
+            }
+            var off = 0
+            while off < n {
+                let w = write(dstFD, buf.advanced(by: off), n - off)
+                if w < 0 {
+                    if errno == EINTR { continue }
+                    failure = posixError("写入目标字体失败")
+                    break
+                }
+                off += w
+            }
+            written += Int64(n)
+        }
+        if failure == nil, ftruncate(dstFD, off_t(srcSize)) != 0 {
+            failure = posixError("截断目标字体失败")
+        }
+        if failure == nil, fsync(dstFD) != 0, errno != EINVAL {
+            failure = posixError("同步目标字体失败")
+        }
+        if close(dstFD) != 0, failure == nil {
+            failure = posixError("关闭目标字体失败")
+        }
+        if let failure { throw failure }
+        guard written == srcSize else {
+            throw NSError(domain: "FontInstaller", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "写入字节数不一致（\(written)/\(srcSize)）。"])
+        }
+    }
+
+    /// 备用路线：同目录临时文件 + rename（目录可写时可用）。
+    private static func replaceViaTmpRename(targetPath: String, with src: URL) throws {
         let dir = (targetPath as NSString).deletingLastPathComponent
         let tmp = "\(dir)/.ifont-tmp-\(UUID().uuidString).ttc"
-        try FileManager.default.copyItem(atPath: src.path, toPath: tmp)
-        if rename(tmp, targetPath) != 0 {
-            try? FileManager.default.removeItem(atPath: tmp)
-            throw NSError(domain: "FontInstaller", code: Int(errno),
-                          userInfo: [NSLocalizedDescriptionKey: "覆盖失败（errno \(errno)），原字体未改动。"])
+        do {
+            try FileManager.default.copyItem(atPath: src.path, toPath: tmp)
+        } catch {
+            throw NSError(domain: "FontInstaller", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: "无法在目标目录创建临时文件。"])
         }
+        if rename(tmp, targetPath) != 0 {
+            let e = errno
+            try? FileManager.default.removeItem(atPath: tmp)
+            throw NSError(domain: "FontInstaller", code: Int(e),
+                          userInfo: [NSLocalizedDescriptionKey: "rename 覆盖失败（errno \(e)）。"])
+        }
+    }
+
+    private static func posixError(_ what: String) -> NSError {
+        let e = errno
+        return NSError(domain: "FontInstaller", code: Int(e),
+                       userInfo: [NSLocalizedDescriptionKey: "\(what)（errno \(e)：\(String(cString: strerror(e)))）。"])
     }
 
     static func deleteBackup(_ backup: FontBackup) {
