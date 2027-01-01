@@ -373,23 +373,42 @@ enum FontInstaller {
         }
     }
 
-    // MARK: 注销生效
+    // MARK: 生效（重启用户空间优先，注销备用）
 
-    /// 尝试调用 jbroot 内的 sbreload；找不到则返回 false，界面提示手动注销。
-    static func respring() -> Bool {
+    /// 通用工具启动：在 jbroot 候选路径里找可执行文件并 posix_spawn。
+    private static func spawnTool(_ name: String, args: [String] = []) -> Bool {
         var candidates: [String] = []
         for root in candidateRoots() {
-            candidates += ["\(root)/usr/bin/sbreload",
-                           "\(root)/var/jb/usr/bin/sbreload",
-                           "\(root)/mnt/usr/bin/sbreload"]
+            candidates += ["\(root)/usr/bin/\(name)",
+                           "\(root)/var/jb/usr/bin/\(name)",
+                           "\(root)/mnt/usr/bin/\(name)",
+                           "\(root)/usr/sbin/\(name)",
+                           "\(root)/bin/\(name)"]
         }
-        candidates.append("/var/jb/usr/bin/sbreload")
-        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+        candidates += ["/var/jb/usr/bin/\(name)", "/usr/bin/\(name)", "/usr/sbin/\(name)"]
+        var seen = Set<String>()
+        for path in candidates where !seen.contains(path) {
+            seen.insert(path)
+            guard FileManager.default.isExecutableFile(atPath: path) else { continue }
             var pid: pid_t = 0
-            var argv: [UnsafeMutablePointer<CChar>?] = [strdup(path), nil]
+            var argv: [UnsafeMutablePointer<CChar>?] = [strdup(path)] + args.map { strdup($0) } + [nil]
             defer { argv.forEach { free($0) } }
             if posix_spawn(&pid, path, nil, nil, &argv, nil) == 0 { return true }
         }
         return false
+    }
+
+    /// 重启用户空间（字体生效的关键，真机实测注销不生效）：
+    /// 优先 ldrestart（launchd 重启），其次 launchctl reboot userspace。
+    /// 找不到/启动失败返回 false，界面提示去多巴胺手动重启用户空间。
+    static func restartUserspace() -> Bool {
+        if spawnTool("ldrestart") { return true }
+        if spawnTool("launchctl", args: ["reboot", "userspace"]) { return true }
+        return false
+    }
+
+    /// 注销（备用）：调用 jbroot 内的 sbreload；找不到则返回 false。
+    static func respring() -> Bool {
+        spawnTool("sbreload")
     }
 }
