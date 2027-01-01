@@ -380,20 +380,36 @@ struct ContentView: View {
                     }
                 }
                 Section("4. 生效") {
-                    Button("重启用户空间生效") {
-                        if !FontInstaller.restartUserspace() {
-                            model.message = "没找到重启用户空间工具，请打开多巴胺点「重启用户空间」。"
+                    Button {
+                        model.message = "正在重启用户空间…"
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            let r = FontInstaller.restartUserspace()
+                            DispatchQueue.main.async { model.message = r.detail }
                         }
+                    } label: {
+                        Text("重启用户空间生效")
+                            .font(.body.bold())
+                            .frame(maxWidth: .infinity, minHeight: 52)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.borderless)
-                    .font(.body.bold())
-                    Button("注销生效（备用）") {
-                        if !FontInstaller.respring() {
-                            model.message = "没找到注销工具。字体请用上方「重启用户空间生效」，或在多巴胺里重启用户空间。"
+                    .buttonStyle(.plain)
+                    .foregroundColor(.accentColor)
+                    Button {
+                        model.message = "正在注销…"
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            let r = FontInstaller.respring()
+                            DispatchQueue.main.async { model.message = r.ok ? r.detail : "注销失败：" + r.detail }
                         }
+                    } label: {
+                        Text("注销生效（备用）")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.borderless)
+                    .buttonStyle(.plain)
                     .foregroundColor(.secondary)
+                    if !model.message.isEmpty {
+                        Text(model.message).font(.callout)
+                    }
                     Text("真机实测：注销不生效，替换/恢复后请重启用户空间。重启会黑屏几秒后回到锁屏，属正常。")
                         .font(.caption).foregroundColor(.secondary)
                 }
