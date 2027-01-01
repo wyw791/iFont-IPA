@@ -90,6 +90,8 @@ extension FontEntry {
 /// 识字体页待处理截图（从外部打开图片时分发过来）。
 final class AppState: ObservableObject {
     @Published var entries: [FontEntry] = []
+    /// 删除后递增，字体库列表据此换 identity 整表重建（不走行差分动画）。
+    @Published var libraryRevision: Int = 0
     @Published var selectedID: String? = nil
     @Published var missingReport: MissingReport? = nil
     @Published var isConverting: Bool = false
@@ -181,6 +183,7 @@ final class AppState: ObservableObject {
         try? FileManager.default.createDirectory(at: Self.exportsURL,
                                                  withIntermediateDirectories: true)
         loadIndex()
+        cleanupOrphanFiles()
         // 启动零重活：只恢复选中 ID，不解析字体、不算覆盖率。
         // 解析延迟到进入预览/转换页或点选字体时后台进行。
         selectedID = entries.first?.id
@@ -217,6 +220,25 @@ final class AppState: ObservableObject {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(entries) {
             try? data.write(to: indexURL, options: .atomic)
+        }
+    }
+
+    /// 删除字体时不当场删文件（见 delete），孤儿文件在下次启动时
+    /// 后台清理：Fonts 目录里不被 index 引用的文件一律删掉。
+    private func cleanupOrphanFiles() {
+        // index 不存在时不清理：index 损坏/丢失时误删全部字体文件更糟。
+        guard FileManager.default.fileExists(atPath: indexURL.path)
+        else { return }
+        let referenced = Set(entries.map { $0.fileName })
+        let dir = Self.fontsURL
+        DispatchQueue.global(qos: .utility).async {
+            let fm = FileManager.default
+            guard let names = try? fm.contentsOfDirectory(atPath: dir.path)
+            else { return }
+            for name in names where name != "index.json"
+                && !referenced.contains(name) {
+                try? fm.removeItem(at: dir.appendingPathComponent(name))
+            }
         }
     }
 
@@ -631,16 +653,12 @@ final class AppState: ObservableObject {
         delete(ids: [id])
     }
 
-    /// 批量删除（多选删除 / 整组删除共用）：选中任一面即删其整个文件
-    /// （同文件多面一起删，与单删行为一致），只存一次 index。
-    /// 顺序很关键（真机点删除闪退修复）：
-    /// 1) 先断开选中/已解析/预览对被删字体的引用，再动数据源，
-    ///    避免视图在差分更新时还引用已删条目；
-    /// 2) entries 一次性赋值（单次发布），不在 LazyVStack 差分中途多次变更；
-    /// 3) 文件最后在后台删：行视图的字形预览可能还映射着文件，
-    ///    主线程同步删大文件也会卡住弹窗收起动画；
-    /// 4) 删除后只恢复选中 ID、不立即解析下一字体（大包解析的内存
-    ///    峰值叠在删除差分上会闪退），进预览/转换页时 ensureParsed 再解析。
+    /// 删除（单删 / 整组 / 多选共用同一条简化路径，0.4.4 重做）：
+    /// 0.4.3 的延迟删除+后台删文件+清缓存真机仍闪退，改为最简做法——
+    /// 只从 entries/index 移除条目并保存，当场不删文件（孤儿文件
+    /// 下次启动 cleanupOrphanFiles 清理）、不触发字形预览/解析/
+    /// 缓存清理、禁用动画且换 libraryRevision 让列表整表重建、
+    /// 当前选中被删只清选中不自动选下一个。
     func delete(ids: Set<String>) {
         guard Thread.isMainThread else {
             DispatchQueue.main.async { self.delete(ids: ids) }
@@ -651,40 +669,27 @@ final class AppState: ObservableObject {
         let fileNames = Set(targets.map { $0.fileName })
         let removedIDs = Set(entries.filter { fileNames.contains($0.fileName) }
             .map { $0.id })
-        let deletingSelected = selectedID.map { removedIDs.contains($0) } ?? false
-        let deletingParsed = parsedFileName.map { fileNames.contains($0) } ?? false
-        if deletingSelected || deletingParsed {
-            parsed = nil
-            parsedEntryID = nil
-            parsedFileName = nil
-            missingReport = nil
-            if deletingSelected { selectedID = nil }
-            previewEngine.update(parsed: nil, entryID: nil,
-                                 emboldenPermille: 0, text: "")
-            parsedVersion += 1
-        }
-        if let parsing = parsingFileName, fileNames.contains(parsing) {
-            parsingFileName = nil
-        }
-        for fileName in fileNames {
-            FontRender.invalidate(fileName: fileName)
-            missingCache = missingCache.filter {
-                !$0.key.hasPrefix(fileName + "|")
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if let selected = selectedID, removedIDs.contains(selected) {
+                selectedID = nil
             }
+            if let parsedName = parsedFileName,
+               fileNames.contains(parsedName) {
+                parsed = nil
+                parsedEntryID = nil
+                parsedFileName = nil
+                missingReport = nil
+            }
+            if let parsing = parsingFileName,
+               fileNames.contains(parsing) {
+                parsingFileName = nil
+            }
+            entries = entries.filter { !fileNames.contains($0.fileName) }
+            libraryRevision += 1
         }
-        CFFOutlines.clearCache()
-        entries = entries.filter { !fileNames.contains($0.fileName) }
         saveIndex()
-        if deletingSelected {
-            selectedID = entries.first?.id
-        }
-        let fontsURL = Self.fontsURL
-        DispatchQueue.global(qos: .utility).async {
-            for fileName in fileNames {
-                try? FileManager.default.removeItem(
-                    at: fontsURL.appendingPathComponent(fileName))
-            }
-        }
     }
 
     /// 整组删除某个导入包的全部字体面。
