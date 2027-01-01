@@ -109,6 +109,7 @@ struct LibraryView: View {
                     }
                 }
                 .padding(16)
+                .id(appState.libraryRevision)
             }
             .background(theme.bg)
             .navigationTitle("字体库")
@@ -125,17 +126,14 @@ struct LibraryView: View {
                 Alert(title: Text(pending.title),
                       message: Text(pending.message),
                       primaryButton: .destructive(Text("删除")) {
-                          // 等确认弹窗收起动画结束再删：弹窗未消失时整组
-                          // 删行（大包几百面）与 LazyVStack 差分叠加会闪退。
+                          // 简化删除：立即执行，delete 内部禁用动画并
+                          // 换列表 identity 整表重建，不做延迟/差分。
                           let ids = pending.entryIDs
                           selectedIDs.subtract(ids)
-                          DispatchQueue.main.asyncAfter(
-                              deadline: .now() + 0.45) {
-                              appState.delete(ids: ids)
-                              if appState.entries.isEmpty {
-                                  selectionMode = false
-                                  selectedIDs = []
-                              }
+                          appState.delete(ids: ids)
+                          if appState.entries.isEmpty {
+                              selectionMode = false
+                              selectedIDs = []
                           }
                       },
                       secondaryButton: .cancel(Text("取消")))
