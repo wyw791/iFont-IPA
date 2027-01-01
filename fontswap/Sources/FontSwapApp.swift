@@ -145,7 +145,7 @@ final class Model: ObservableObject {
             do {
                 let r = try FontInstaller.installVerified(convertedURL: font.url, to: target)
                 DispatchQueue.main.async {
-                    self.message = "\(font.name) 替换完成并回读校验通过：\(self.mb(r.beforeBytes)) → \(self.mb(r.afterBytes))，原字体已备份。点「注销生效」；若没变化，在多巴胺里重启用户空间。"
+                    self.message = "\(font.name) 替换完成并回读校验通过：\(self.mb(r.beforeBytes)) → \(self.mb(r.afterBytes))，原字体已备份。点「重启用户空间生效」（注销不生效）。"
                     self.busy = false; self.progressText = ""; self.refresh()
                 }
             } catch {
@@ -180,7 +180,7 @@ final class Model: ObservableObject {
                 }
             }
             DispatchQueue.main.async {
-                var msg = "全部替换完成 \(done.count)/\(pairs.count) 个并回读校验：\(done.joined(separator: "；"))。点「注销生效」；若没变化，在多巴胺里重启用户空间。"
+                var msg = "全部替换完成 \(done.count)/\(pairs.count) 个并回读校验：\(done.joined(separator: "；"))。点「重启用户空间生效」（注销不生效）。"
                 if !failed.isEmpty { msg += " 失败：\(failed.joined(separator: "；"))" }
                 self.message = msg
                 self.busy = false; self.progressText = ""; self.refresh()
@@ -223,7 +223,7 @@ final class Model: ObservableObject {
                     done.append("\(target.fontName) \(self.mb(r.beforeBytes))→\(self.mb(r.afterBytes))")
                 }
                 DispatchQueue.main.async {
-                    self.message = "已用 \(font.name) 替换全局字体并回读校验：\(done.joined(separator: "；"))，原字体已备份。点「注销生效」；若没变化，在多巴胺里重启用户空间。"
+                    self.message = "已用 \(font.name) 替换全局字体并回读校验：\(done.joined(separator: "；"))，原字体已备份。点「重启用户空间生效」（注销不生效）。"
                     self.busy = false; self.progressText = ""; self.refresh()
                 }
             } catch {
@@ -246,7 +246,7 @@ final class Model: ObservableObject {
             do {
                 try FontInstaller.restore(backup: backup, to: target)
                 DispatchQueue.main.async {
-                    self.message = "已恢复 \(backup.fontName) 备份并回读校验，点「注销生效」。"
+                    self.message = "已恢复 \(backup.fontName) 备份并回读校验，点「重启用户空间生效」（注销不生效）。"
                     self.busy = false; self.progressText = ""; self.refresh()
                 }
             } catch {
@@ -380,13 +380,21 @@ struct ContentView: View {
                     }
                 }
                 Section("4. 生效") {
-                    Button("注销生效") {
-                        if !FontInstaller.respring() {
-                            model.message = "没找到注销工具，请在多巴胺里点注销或重启用户空间。"
+                    Button("重启用户空间生效") {
+                        if !FontInstaller.restartUserspace() {
+                            model.message = "没找到重启用户空间工具，请打开多巴胺点「重启用户空间」。"
                         }
                     }
                     .buttonStyle(.borderless)
-                    Text("替换后注销仍没变化时，在多巴胺里「重启用户空间」再看。")
+                    .font(.body.bold())
+                    Button("注销生效（备用）") {
+                        if !FontInstaller.respring() {
+                            model.message = "没找到注销工具。字体请用上方「重启用户空间生效」，或在多巴胺里重启用户空间。"
+                        }
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundColor(.secondary)
+                    Text("真机实测：注销不生效，替换/恢复后请重启用户空间。重启会黑屏几秒后回到锁屏，属正常。")
                         .font(.caption).foregroundColor(.secondary)
                 }
                 if model.busy {
@@ -405,17 +413,17 @@ struct ContentView: View {
                 switch c {
                 case .direct(let f):
                     return Alert(title: Text("直接替换 \(f.name)？"),
-                          message: Text("会先自动备份当前系统字体，写后回读校验，失败自动回滚。替换后需注销生效。"),
+                          message: Text("会先自动备份当前系统字体，写后回读校验，失败自动回滚。替换后需重启用户空间生效（注销不生效）。"),
                           primaryButton: .destructive(Text("直接替换")) { model.installDirect(f) },
                           secondaryButton: .cancel(Text("取消")))
                 case .global(let f):
                     return Alert(title: Text("用 \(f.name) 替换全局字体？"),
-                          message: Text("任意字体都会转成 PingFang.ttc + PingFangUI.ttc 并同时替换，中英文一起换。原字体自动备份，失败自动回滚，替换后需注销生效。"),
+                          message: Text("任意字体都会转成 PingFang.ttc + PingFangUI.ttc 并同时替换，中英文一起换。原字体自动备份，失败自动回滚，替换后需重启用户空间生效（注销不生效）。"),
                           primaryButton: .destructive(Text("转为全局字体")) { model.convertToGlobal(f) },
                           secondaryButton: .cancel(Text("取消")))
                 case .all:
                     return Alert(title: Text("全部替换 \(matchedCount) 个同名系统字体？"),
-                          message: Text("每个都会先备份、写后回读校验，失败自动回滚该个。替换后需注销生效。"),
+                          message: Text("每个都会先备份、写后回读校验，失败自动回滚该个。替换后需重启用户空间生效（注销不生效）。"),
                           primaryButton: .destructive(Text("全部替换")) { model.installAllMatched() },
                           secondaryButton: .cancel(Text("取消")))
                 case .deleteBackup(let b):
