@@ -364,19 +364,23 @@ struct ConvertView: View {
                 }
             }
             Button {
-                installMessage = FontInstaller.restartUserspace()
-                    ? "已发送重启用户空间，黑屏几秒回锁屏后新字体生效。"
-                    : "没找到重启用户空间工具，请打开多巴胺点「重启用户空间」。"
+                installMessage = "正在重启用户空间…"
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let r = FontInstaller.restartUserspace()
+                    DispatchQueue.main.async { installMessage = r.detail }
+                }
             } label: {
                 Label("重启用户空间生效", systemImage: "arrow.clockwise")
                     .font(.subheadline.bold())
-                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, minHeight: 52).contentShape(Rectangle())
                     .foregroundStyle(theme.accent)
             }
             Button {
-                installMessage = FontInstaller.respring()
-                    ? "已发送注销（备用，字体可能不生效）。"
-                    : "没找到注销工具。字体请用上方「重启用户空间生效」。"
+                installMessage = "正在注销…"
+                DispatchQueue.global(qos: .userInitiated).async {
+                    let r = FontInstaller.respring()
+                    DispatchQueue.main.async { installMessage = r.ok ? r.detail : "注销失败：" + r.detail }
+                }
             } label: {
                 Label("注销生效（备用）", systemImage: "arrow.counterclockwise")
                     .font(.caption)
@@ -498,13 +502,13 @@ struct ConvertView: View {
                     } label: {
                         Label("导出 ZIP", systemImage: "archivebox")
                             .font(.subheadline)
-                            .frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, minHeight: 52).contentShape(Rectangle())
                             .foregroundStyle(theme.accent)
                     }
                     Button { showShare = true } label: {
                         Label("分享", systemImage: "square.and.arrow.up")
                             .font(.subheadline)
-                            .frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, minHeight: 52).contentShape(Rectangle())
                             .foregroundStyle(theme.accent)
                     }
                     Text("已保存到 App 的 Exports 目录，也可在“文件”App 里直接找到。")
