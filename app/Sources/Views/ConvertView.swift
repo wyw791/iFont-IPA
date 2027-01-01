@@ -17,6 +17,11 @@ struct ConvertView: View {
     @State private var showZipExporter = false
     @State private var zipData: Data? = nil
     @State private var loadedEntryID: String? = nil
+    @State private var installTargets: [FontInstallTarget] = []
+    @State private var backups: [FontBackup] = []
+    @State private var installMessage: String? = nil
+    @State private var confirmInstall = false
+    @State private var installing = false
 
     private var face: FontFace? { appState.selectedFace }
     private var cap: Double { face?.emboldenCapPermille ?? 48 }
@@ -297,6 +302,141 @@ struct ConvertView: View {
         .background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
     }
 
+    // MARK: M4 一键替换 / 备份恢复
+
+    private var installCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("一键替换全局字体", systemImage: "bolt.fill")
+                    .font(.subheadline.bold()).foregroundStyle(theme.text)
+                Spacer()
+                Button("重新检测") { refreshInstallState() }
+                    .font(.caption).foregroundStyle(theme.accent)
+            }
+            if let writable = installTargets.first(where: { $0.writable }) {
+                Text("已检测到可写挂载目录：\(writable.fontName)（当前 \(byteString(writable.currentBytes))）\n\(writable.path)")
+                    .font(.caption).foregroundStyle(theme.muted)
+                Button {
+                    confirmInstall = true
+                } label: {
+                    Label(appState.lastResultURL == nil ? "先在上方转换出字体" : "一键替换（自动备份原字体）",
+                          systemImage: "arrow.triangle.2.circlepath")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity).padding(.vertical, 12)
+                        .background(theme.accent, in: RoundedRectangle(cornerRadius: 14))
+                        .foregroundStyle(theme.onAccent)
+                }
+                .disabled(appState.lastResultURL == nil || installing)
+                .opacity(appState.lastResultURL == nil ? 0.45 : 1)
+            } else if installTargets.isEmpty {
+                Text("未检测到字体目录。巨魔版 + 多巴胺挂载字体目录后，点「重新检测」。证书版/iOS 27 无系统写入权限，请用上方「保存到文件」导出后导入「全局字体」替换。")
+                    .font(.caption).foregroundStyle(theme.muted)
+            } else {
+                Text("检测到系统字体但目录只读（未挂载或证书版）。多巴胺里挂载字体目录后重新检测；证书版/iOS 27 请导出后用「全局字体」替换。")
+                    .font(.caption).foregroundStyle(theme.muted)
+            }
+            if let msg = installMessage {
+                Text(msg).font(.caption).foregroundStyle(theme.accent2)
+            }
+            if !backups.isEmpty {
+                Divider()
+                Text("备份（恢复前会自动再备份当前字体）")
+                    .font(.caption.bold()).foregroundStyle(theme.muted)
+                ForEach(backups) { backup in
+                    HStack(spacing: 8) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("\(backup.fontName)\(backup.isOriginal ? " · 原始备份" : "")")
+                                .font(.caption).foregroundStyle(theme.text)
+                            Text("\(backup.date.formatted(date: .abbreviated, time: .shortened)) · \(byteString(backup.bytes))")
+                                .font(.caption2).foregroundStyle(theme.muted)
+                        }
+                        Spacer()
+                        Button("恢复") { restoreBackup(backup) }
+                            .font(.caption).foregroundStyle(theme.accent)
+                            .disabled(!installTargets.contains { $0.writable && $0.fontName == backup.fontName })
+                        if !backup.isOriginal {
+                            Button(role: .destructive) {
+                                FontInstaller.deleteBackup(backup)
+                                refreshInstallState()
+                            } label: { Image(systemName: "trash").font(.caption) }
+                        }
+                    }
+                }
+            }
+            Button {
+                installMessage = FontInstaller.respring()
+                    ? "已发送注销，桌面重启后新字体生效。"
+                    : "没找到注销工具，请手动注销或重启用户空间生效。"
+            } label: {
+                Label("注销生效", systemImage: "arrow.clockwise")
+                    .font(.subheadline)
+                    .frame(maxWidth: .infinity).padding(.vertical, 10)
+                    .foregroundStyle(theme.accent)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
+        .onAppear { refreshInstallState() }
+        .confirmationDialog("确认替换全局字体？", isPresented: $confirmInstall, titleVisibility: .visible) {
+            Button("替换并自动备份", role: .destructive) { doInstall() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("将覆盖挂载目录中的 \(installTargets.first(where: { $0.writable })?.fontName ?? "PingFang.ttc")，当前字体会先备份，可在下方随时恢复。替换后需注销生效。")
+        }
+    }
+
+    private func refreshInstallState() {
+        installTargets = FontInstaller.detectTargets()
+        backups = FontInstaller.listBackups()
+    }
+
+    private func doInstall() {
+        guard let url = appState.lastResultURL,
+              let target = installTargets.first(where: { $0.writable }) else { return }
+        installing = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                _ = try FontInstaller.install(convertedURL: url, to: target)
+                DispatchQueue.main.async {
+                    installing = false
+                    installMessage = "替换完成，原字体已备份。点「注销生效」查看新字体。"
+                    refreshInstallState()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    installing = false
+                    installMessage = "替换失败：\(error.localizedDescription)"
+                    refreshInstallState()
+                }
+            }
+        }
+    }
+
+    private func restoreBackup(_ backup: FontBackup) {
+        guard let target = installTargets.first(where: { $0.writable && $0.fontName == backup.fontName }) else {
+            installMessage = "未检测到可写的 \(backup.fontName) 目标，挂载后重新检测再恢复。"
+            return
+        }
+        installing = true
+        DispatchQueue.global(qos: .userInitiated).async {
+            do {
+                try FontInstaller.restore(backup: backup, to: target)
+                DispatchQueue.main.async {
+                    installing = false
+                    installMessage = "已恢复 \(backup.fontName) 备份，注销后生效。"
+                    refreshInstallState()
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    installing = false
+                    installMessage = "恢复失败：\(error.localizedDescription)"
+                    refreshInstallState()
+                }
+            }
+        }
+    }
+
     // MARK: 转换输出
 
     private var outputSection: some View {
@@ -365,6 +505,7 @@ struct ConvertView: View {
                 .background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
             }
 
+            installCard
             replaceGuide
         }
         .fileExporter(isPresented: $showExporter,
