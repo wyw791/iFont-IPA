@@ -287,7 +287,7 @@ struct ConvertView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("替换全局字体指引", systemImage: "textformat")
                 .font(.subheadline.bold()).foregroundStyle(theme.text)
-            Text("iOS 16（多巴胺隐根）：1. 点上方「保存到文件」存好 PingFang.ttc；2. 在多巴胺里挂载字体目录；3. 用 Filza 打开挂载目录（jbroot 下的 mnt/System/Library/Fonts/LanguageSupport），先把原 PingFang.ttc 改名备份，再把新文件复制进去覆盖；4. 注销或重启用户空间生效。恢复时把备份改回原名即可。")
+            Text("iOS 16（多巴胺隐根）：1. 点上方「保存到文件」存好 PingFang.ttc；2. 在多巴胺里挂载字体目录；3. 用 Filza 打开挂载目录（jbroot 下的 mnt/System/Library/Fonts/LanguageSupport），先把原 PingFang.ttc 改名备份，再把新文件复制进去覆盖；4. 重启用户空间生效（注销不生效）。恢复时把备份改回原名即可。")
                 .font(.caption).foregroundStyle(theme.muted)
             Text("iOS 27（未越狱）：兼容层选 iOS 18–27 转换出 PingFangUI.ttc，保存到文件后打开「全局字体」导入该文件，点替换即可。")
                 .font(.caption).foregroundStyle(theme.muted)
@@ -364,14 +364,24 @@ struct ConvertView: View {
                 }
             }
             Button {
-                installMessage = FontInstaller.respring()
-                    ? "已发送注销，桌面重启后新字体生效。"
-                    : "没找到注销工具，请手动注销或重启用户空间生效。"
+                installMessage = FontInstaller.restartUserspace()
+                    ? "已发送重启用户空间，黑屏几秒回锁屏后新字体生效。"
+                    : "没找到重启用户空间工具，请打开多巴胺点「重启用户空间」。"
             } label: {
-                Label("注销生效", systemImage: "arrow.clockwise")
-                    .font(.subheadline)
+                Label("重启用户空间生效", systemImage: "arrow.clockwise")
+                    .font(.subheadline.bold())
                     .frame(maxWidth: .infinity).padding(.vertical, 10)
                     .foregroundStyle(theme.accent)
+            }
+            Button {
+                installMessage = FontInstaller.respring()
+                    ? "已发送注销（备用，字体可能不生效）。"
+                    : "没找到注销工具。字体请用上方「重启用户空间生效」。"
+            } label: {
+                Label("注销生效（备用）", systemImage: "arrow.counterclockwise")
+                    .font(.caption)
+                    .frame(maxWidth: .infinity).padding(.vertical, 6)
+                    .foregroundStyle(theme.muted)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -382,7 +392,7 @@ struct ConvertView: View {
             Button("替换并自动备份", role: .destructive) { doInstall() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("将覆盖挂载目录中的 \(installTargets.first(where: { $0.writable })?.fontName ?? "PingFang.ttc")，当前字体会先备份，可在下方随时恢复。替换后需注销生效。")
+            Text("将覆盖挂载目录中的 \(installTargets.first(where: { $0.writable })?.fontName ?? "PingFang.ttc")，当前字体会先备份，可在下方随时恢复。替换后需重启用户空间生效（注销不生效）。")
         }
     }
 
@@ -400,7 +410,7 @@ struct ConvertView: View {
                 _ = try FontInstaller.install(convertedURL: url, to: target)
                 DispatchQueue.main.async {
                     installing = false
-                    installMessage = "替换完成，原字体已备份。点「注销生效」查看新字体。"
+                    installMessage = "替换完成，原字体已备份。点「重启用户空间生效」查看新字体（注销不生效）。"
                     refreshInstallState()
                 }
             } catch {
@@ -424,7 +434,7 @@ struct ConvertView: View {
                 try FontInstaller.restore(backup: backup, to: target)
                 DispatchQueue.main.async {
                     installing = false
-                    installMessage = "已恢复 \(backup.fontName) 备份，注销后生效。"
+                    installMessage = "已恢复 \(backup.fontName) 备份，重启用户空间后生效。"
                     refreshInstallState()
                 }
             } catch {
