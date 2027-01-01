@@ -17,14 +17,6 @@ struct ConvertView: View {
     @State private var showZipExporter = false
     @State private var zipData: Data? = nil
     @State private var loadedEntryID: String? = nil
-    @State private var installTargets: [FontInstallTarget] = []
-    @State private var backups: [FontBackup] = []
-    @State private var installMessage: String? = nil
-    @State private var confirmInstall = false
-    @State private var confirmGlobal = false
-    @State private var pendingLibraryEntry: FontEntry? = nil
-    @State private var pendingDeleteBackup: FontBackup? = nil
-    @State private var installing = false
 
     private var face: FontFace? { appState.selectedFace }
     private var cap: Double { face?.emboldenCapPermille ?? 48 }
@@ -104,7 +96,7 @@ struct ConvertView: View {
 
     private var stepBar: some View {
         HStack {
-            ForEach(Array(["选字体", "映射", "微调", "安装"].enumerated()), id: \.offset) { i, name in
+            ForEach(Array(["选字体", "映射", "微调", "导出"].enumerated()), id: \.offset) { i, name in
                 VStack(spacing: 4) {
                     Circle()
                         .fill(i + 1 <= step ? theme.accent : theme.surface2)
@@ -290,7 +282,7 @@ struct ConvertView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label("替换全局字体指引", systemImage: "textformat")
                 .font(.subheadline.bold()).foregroundStyle(theme.text)
-            Text("iOS 16（多巴胺隐根）：1. 点上方「保存到文件」存好 PingFang.ttc；2. 在多巴胺里挂载字体目录；3. 用 Filza 打开挂载目录（jbroot 下的 mnt/System/Library/Fonts/LanguageSupport），先把原 PingFang.ttc 改名备份，再把新文件复制进去覆盖；4. 重启用户空间生效（注销不生效）。恢复时把备份改回原名即可。")
+            Text("iOS 16 越狱机：一键替换请用单独的「一键换字体」App，本页只负责转换和导出。")
                 .font(.caption).foregroundStyle(theme.muted)
             Text("iOS 27（未越狱）：兼容层选 iOS 18–27 转换出 PingFangUI.ttc，保存到文件后打开「全局字体」导入该文件，点替换即可。")
                 .font(.caption).foregroundStyle(theme.muted)
@@ -303,293 +295,6 @@ struct ConvertView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
-    }
-
-    // MARK: M4 一键替换 / 备份恢复
-
-    private var installCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("一键替换全局字体", systemImage: "bolt.fill")
-                    .font(.subheadline.bold()).foregroundStyle(theme.text)
-                Spacer()
-                Button("重新检测") { refreshInstallState() }
-                    .font(.caption).foregroundStyle(theme.accent)
-            }
-            if installTargets.contains(where: { $0.writable }) {
-                let writableNames = installTargets.filter { $0.writable }.map { $0.fontName }
-                Text("已检测到可写挂载字体 \(writableNames.count) 个：\(writableNames.prefix(6).joined(separator: "、"))\(writableNames.count > 6 ? " 等" : "")。替换前自动备份，写入后回读校验，失败自动回滚。")
-                    .font(.caption).foregroundStyle(theme.muted)
-                Button {
-                    confirmGlobal = true
-                } label: {
-                    Label(installing ? "替换中…" : "一键替换为全局字体（双换 PingFang + PingFangUI）",
-                          systemImage: "bolt.fill")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity).padding(.vertical, 14)
-                        .background(theme.accent, in: RoundedRectangle(cornerRadius: 14))
-                        .foregroundStyle(theme.onAccent)
-                }
-                .disabled(appState.selectedEntry == nil || installing)
-                .opacity(appState.selectedEntry == nil ? 0.45 : 1)
-                if appState.selectedEntry == nil {
-                    Text("先在上方选一个字体，再点一键替换为全局字体。")
-                        .font(.caption2).foregroundStyle(theme.muted)
-                }
-                if appState.lastResultURL != nil {
-                    Button {
-                        confirmInstall = true
-                    } label: {
-                        Label("用刚转换的文件替换同名系统字体",
-                              systemImage: "arrow.triangle.2.circlepath")
-                            .font(.subheadline.bold())
-                            .frame(maxWidth: .infinity, minHeight: 52).contentShape(Rectangle())
-                            .foregroundStyle(theme.accent)
-                    }
-                    .disabled(installing)
-                }
-                if !appState.entries.isEmpty {
-                    Menu {
-                        ForEach(appState.entries) { entry in
-                            Button(entry.displayName) { pendingLibraryEntry = entry }
-                        }
-                    } label: {
-                        Label("选字体库字体替换为全局字体", systemImage: "books.vertical")
-                            .font(.subheadline.bold())
-                            .frame(maxWidth: .infinity, minHeight: 52).contentShape(Rectangle())
-                            .foregroundStyle(theme.accent)
-                    }
-                    .disabled(installing)
-                }
-            } else if installTargets.isEmpty {
-                Text("未检测到可写字体目录，一键替换不可用。巨魔版 + 多巴胺挂载字体目录后点「重新检测」。证书版/iOS 27（未越狱）没有系统写入权限，不能一键替换：请把兼容层选 iOS 18–27 转换出 PingFangUI.ttc，点上方「保存到文件」，再打开「全局字体」导入该文件替换。")
-                    .font(.caption).foregroundStyle(theme.muted)
-            } else {
-                Text("检测到系统字体但只读（未挂载或证书版），一键替换不可用。多巴胺里挂载字体目录后重新检测；证书版/iOS 27（未越狱）不能一键替换：转换出 PingFangUI.ttc 保存到文件，再导入「全局字体」替换。")
-                    .font(.caption).foregroundStyle(theme.muted)
-            }
-            if let msg = installMessage {
-                Text(msg).font(.caption).foregroundStyle(theme.accent2)
-            }
-            if !backups.isEmpty {
-                Divider()
-                Text("备份（恢复前会自动再备份当前字体）")
-                    .font(.caption.bold()).foregroundStyle(theme.muted)
-                ForEach(backups) { backup in
-                    HStack(spacing: 8) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("\(backup.fontName)\(backup.isOriginal ? " · 原始备份" : "")")
-                                .font(.caption).foregroundStyle(theme.text)
-                            Text("\(backup.date.formatted(date: .abbreviated, time: .shortened)) · \(byteString(backup.bytes))")
-                                .font(.caption2).foregroundStyle(theme.muted)
-                        }
-                        Spacer()
-                        Button("恢复") { restoreBackup(backup) }
-                            .buttonStyle(.borderless)
-                            .font(.caption).foregroundStyle(theme.accent)
-                            .disabled(!installTargets.contains { $0.writable && $0.fontName == backup.fontName })
-                        Button(role: .destructive) {
-                            pendingDeleteBackup = backup
-                        } label: { Image(systemName: "trash").font(.caption) }
-                            .buttonStyle(.borderless)
-                    }
-                }
-            }
-            Button {
-                installMessage = "正在重启用户空间…"
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let r = FontInstaller.restartUserspace()
-                    DispatchQueue.main.async { installMessage = r.detail }
-                }
-            } label: {
-                Label("重启用户空间生效", systemImage: "arrow.clockwise")
-                    .font(.subheadline.bold())
-                    .frame(maxWidth: .infinity, minHeight: 52).contentShape(Rectangle())
-                    .foregroundStyle(theme.accent)
-            }
-            Button {
-                installMessage = "正在注销…"
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let r = FontInstaller.respring()
-                    DispatchQueue.main.async { installMessage = r.ok ? r.detail : "注销失败：" + r.detail }
-                }
-            } label: {
-                Label("注销生效（备用）", systemImage: "arrow.counterclockwise")
-                    .font(.caption)
-                    .frame(maxWidth: .infinity).padding(.vertical, 6)
-                    .foregroundStyle(theme.muted)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
-        .onAppear { refreshInstallState() }
-        .confirmationDialog("确认替换全局字体？", isPresented: $confirmInstall, titleVisibility: .visible) {
-            Button("替换并自动备份", role: .destructive) { doInstall() }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("将用刚转换的文件覆盖挂载目录中的同名系统字体，当前字体会先备份，可在下方随时恢复。替换后需重启用户空间生效（注销不生效）。")
-        }
-        .confirmationDialog("一键替换为全局字体？", isPresented: $confirmGlobal, titleVisibility: .visible) {
-            Button("双换并自动备份", role: .destructive) { doInstallGlobal(entry: nil) }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("将把当前字体同时生成 PingFang.ttc（42 面）与 PingFangUI.ttc（232 面），替换挂载目录中可写的同名文件，只换一份会在部分界面缺字。原字体先备份，写入后回读校验。替换后需重启用户空间生效（注销不生效）。")
-        }
-        .confirmationDialog("用字体库字体替换为全局字体？",
-                            isPresented: Binding(get: { pendingLibraryEntry != nil },
-                                                 set: { if !$0 { pendingLibraryEntry = nil } }),
-                            titleVisibility: .visible) {
-            Button("双换并自动备份", role: .destructive) {
-                if let entry = pendingLibraryEntry { doInstallGlobal(entry: entry) }
-                pendingLibraryEntry = nil
-            }
-            Button("取消", role: .cancel) { pendingLibraryEntry = nil }
-        } message: {
-            Text("将把「\(pendingLibraryEntry?.displayName ?? "")」生成 PingFang.ttc 与 PingFangUI.ttc 双换全局字体，原字体先备份。替换后需重启用户空间生效。")
-        }
-        .confirmationDialog("删除这个备份？",
-                            isPresented: Binding(get: { pendingDeleteBackup != nil },
-                                                 set: { if !$0 { pendingDeleteBackup = nil } }),
-                            titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                if let backup = pendingDeleteBackup {
-                    installMessage = FontInstaller.deleteBackup(backup)
-                        ? "已删除备份 \(backup.fontName)。" : "删除备份失败。"
-                    refreshInstallState()
-                }
-                pendingDeleteBackup = nil
-            }
-            Button("取消", role: .cancel) { pendingDeleteBackup = nil }
-        } message: {
-            Text(pendingDeleteBackup?.isOriginal == true
-                 ? "这是原始备份，删掉后就不能再恢复到最初的系统字体，确定删除？"
-                 : "删除后不能再用这个备份恢复。")
-        }
-    }
-
-    private func refreshInstallState() {
-        installTargets = FontInstaller.detectTargets()
-        backups = FontInstaller.listBackups()
-    }
-
-    /// 用刚转换的文件替换挂载目录中全部同名可写系统字体（回读校验）。
-    private func doInstall() {
-        guard let url = appState.lastResultURL else { return }
-        let name = url.lastPathComponent
-        let targets = installTargets.filter { $0.writable && $0.fontName == name }
-        guard !targets.isEmpty else {
-            installMessage = "挂载目录里没有可写的同名 \(name)，请改用「一键替换为全局字体」双换。"
-            return
-        }
-        installing = true
-        installMessage = "正在替换 \(name)…"
-        DispatchQueue.global(qos: .userInitiated).async {
-            var done: [String] = []
-            var failure: String? = nil
-            for target in targets {
-                do {
-                    let r = try FontInstaller.installVerified(convertedURL: url, to: target)
-                    done.append("\(target.fontName)（校验通过，\(byteString(r.afterBytes))）")
-                } catch {
-                    failure = "\(target.fontName)：\(error.localizedDescription)"
-                    break
-                }
-            }
-            DispatchQueue.main.async {
-                installing = false
-                installMessage = failure == nil
-                    ? "替换完成并回读校验：\(done.joined(separator: "、"))。原字体已备份，点「重启用户空间生效」查看新字体（注销不生效）。"
-                    : "替换失败（\(failure!)），已完成：\(done.isEmpty ? "无" : done.joined(separator: "、"))。"
-                refreshInstallState()
-            }
-        }
-    }
-
-    /// 一键替换为全局字体：当前字体（或字体库选中的字体）同时生成
-    /// PingFang.ttc + PingFangUI.ttc 双换，与 FontSwap「转为全局字体」一致。
-    private func doInstallGlobal(entry: FontEntry?) {
-        let targets = installTargets.filter {
-            $0.writable && ($0.fontName == "PingFang.ttc" || $0.fontName == "PingFangUI.ttc")
-        }
-        guard !targets.isEmpty else {
-            installMessage = "未检测到可写的 PingFang 挂载文件，一键替换不可用。证书版/iOS 27 请导出 PingFangUI.ttc 后导入「全局字体」。"
-            return
-        }
-        let baseOptions = entry?.options ?? options
-        let entryURL = entry.map { appState.fileURL(for: $0) }
-        let parsedNow = appState.parsed
-        guard entry != nil || parsedNow != nil else {
-            installMessage = "当前字体还没解析完，稍等再点一键替换。"
-            return
-        }
-        installing = true
-        installMessage = "正在生成全局字体并双换…"
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                let parsed: ParsedFont
-                if let entryURL {
-                    parsed = try FontBinary.parse(data: Data(contentsOf: entryURL))
-                } else {
-                    parsed = parsedNow!
-                }
-                var done: [String] = []
-                for layer in CompatLayer.allCases {
-                    let name = layer.outputName
-                    let layerTargets = targets.filter { $0.fontName == name }
-                    if layerTargets.isEmpty { continue }
-                    var opts = baseOptions
-                    opts.compatAuto = false
-                    opts.compatManual = layer.rawValue
-                    let (data, _) = try FontEngine.convert(parsed: parsed, options: opts,
-                                                           progress: { _, _ in })
-                    let tmp = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("ifont-global-\(name)")
-                    try data.write(to: tmp, options: .atomic)
-                    for target in layerTargets {
-                        let r = try FontInstaller.installVerified(convertedURL: tmp, to: target)
-                        done.append("\(name)（校验通过，\(byteString(r.afterBytes))）")
-                    }
-                }
-                DispatchQueue.main.async {
-                    installing = false
-                    installMessage = done.isEmpty
-                        ? "没有可替换的 PingFang 文件。"
-                        : "一键替换完成并回读校验：\(done.joined(separator: "、"))。原字体已备份，点「重启用户空间生效」查看新字体（注销不生效）。"
-                    refreshInstallState()
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    installing = false
-                    installMessage = "一键替换失败：\(error.localizedDescription)"
-                    refreshInstallState()
-                }
-            }
-        }
-    }
-
-    private func restoreBackup(_ backup: FontBackup) {
-        guard let target = installTargets.first(where: { $0.writable && $0.fontName == backup.fontName }) else {
-            installMessage = "未检测到可写的 \(backup.fontName) 目标，挂载后重新检测再恢复。"
-            return
-        }
-        installing = true
-        DispatchQueue.global(qos: .userInitiated).async {
-            do {
-                try FontInstaller.restore(backup: backup, to: target)
-                DispatchQueue.main.async {
-                    installing = false
-                    installMessage = "已恢复 \(backup.fontName) 备份，重启用户空间后生效。"
-                    refreshInstallState()
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    installing = false
-                    installMessage = "恢复失败：\(error.localizedDescription)"
-                    refreshInstallState()
-                }
-            }
-        }
     }
 
     // MARK: 转换输出
@@ -627,18 +332,6 @@ struct ConvertView: View {
                     ForEach(report.notes, id: \.self) { note in
                         Text(note).font(.caption).foregroundStyle(theme.muted)
                     }
-                    Button { confirmGlobal = true } label: {
-                        Label("一键替换为全局字体", systemImage: "bolt.fill")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity).padding(.vertical, 14)
-                            .background(theme.accent, in: RoundedRectangle(cornerRadius: 14))
-                            .foregroundStyle(theme.onAccent)
-                    }
-                    .disabled(installing)
-                    Text(installTargets.contains { $0.writable }
-                         ? "双换 PingFang.ttc + PingFangUI.ttc，自动备份原字体，重启用户空间生效。"
-                         : "未检测到可写挂载目录：证书版/iOS 27 不能一键替换，请保存到文件后导入「全局字体」。")
-                        .font(.caption2).foregroundStyle(theme.muted)
                     Button { showExporter = true } label: {
                         Label("保存 \(report.outputName) 到文件", systemImage: "folder")
                             .font(.headline)
@@ -672,7 +365,6 @@ struct ConvertView: View {
                 .background(theme.surface, in: RoundedRectangle(cornerRadius: 20))
             }
 
-            installCard
             replaceGuide
         }
         .fileExporter(isPresented: $showExporter,
