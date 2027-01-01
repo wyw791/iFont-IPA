@@ -1,0 +1,54 @@
+name: Build FontSwap IPA (unsigned)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'fontswap/**'
+      - '.github/workflows/build-fontswap.yml'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: brew install xcodegen ldid
+      - name: Generate Xcode project
+        working-directory: fontswap
+        run: xcodegen generate
+      - name: Build unsigned app
+        working-directory: fontswap
+        run: |
+          xcodebuild \
+            -project FontSwap.xcodeproj \
+            -scheme FontSwap \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ../build-fontswap \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+      - name: Package certificate IPA
+        run: |
+          APP=$(find build-fontswap -name 'FontSwap.app' -path '*Release-iphoneos*' | head -1)
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -r fontswap-certificate.ipa Payload
+          rm -rf Payload
+      - name: Package TrollStore IPA
+        run: |
+          APP=$(find build-fontswap -name 'FontSwap.app' -path '*Release-iphoneos*' | head -1)
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          ldid -Sfontswap/Entitlements/trollstore.entitlements Payload/FontSwap.app/FontSwap
+          zip -r fontswap-trollstore.ipa Payload
+          rm -rf Payload
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: FontSwap-IPA
+          path: |
+            fontswap-certificate.ipa
+            fontswap-trollstore.ipa
