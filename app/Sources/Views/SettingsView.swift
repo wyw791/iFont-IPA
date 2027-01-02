@@ -60,6 +60,7 @@ struct SettingsView: View {
 
                     VStack(alignment: .leading, spacing: 8) {
                         Text("关于").font(.caption.bold()).foregroundStyle(theme.muted)
+                        Text("iFont 版本 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0") · 作者：十九")
                         Text("iFont 合并版：字体库导入（文件/zip/文件夹）、六场景预览、双兼容层转换、AI 识字体，一个 App 完成。基于 huami1314/iFont（GPLv3，作者 huami1314 / @huamidev）开发，转换模板 Templates.json 源自原项目，保留原作者信息，修改后源码公开。")
                     }
                     .font(.footnote).foregroundStyle(theme.text)
