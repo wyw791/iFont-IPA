@@ -419,6 +419,12 @@ struct ContentView: View {
                 if !model.message.isEmpty {
                     Section { Text(model.message).font(.callout) }
                 }
+                Section("关于") {
+                    Text("一键换字体（FontSwap）版本 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0") · 作者：十九")
+                        .font(.caption).foregroundColor(.secondary)
+                    Text("基于 huami1314/iFont（GPLv3，作者 huami1314 / @huamidev）开发，转换模板源自原项目，保留原作者信息，修改后源码公开。")
+                        .font(.caption).foregroundColor(.secondary)
+                }
             }
             .navigationTitle("一键换字体")
             .onAppear { model.refresh() }
