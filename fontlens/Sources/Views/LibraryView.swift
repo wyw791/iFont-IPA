@@ -60,6 +60,10 @@ struct LibraryView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
+                Section {
+                    Text("字体识别（FontLens）版本 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0") · 作者：十九")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
             .navigationTitle("字体库 (\(store.entries.count))")
             .toolbar {
